@@ -5,6 +5,7 @@ import {
   type Room, type LessonType, type RoomsConfig,
 } from "./room-config.ts";
 import { isLocale, serverMessages, type Locale } from "./i18n.ts";
+import { discountedPrice, type AppliedCoupon } from "./coupons.ts";
 
 export type { Room, LessonType, RoomsConfig };
 /** A termek fix azonosítói (a megjelenített nevek a terembeállításokban vannak). */
@@ -36,7 +37,7 @@ export interface AdminPayment {
   status: "awaiting" | "paid" | "expired" | null;
   due: string | null;
   paidAt: string | null;
-  via: "stripe" | "manual" | null;
+  via: "stripe" | "manual" | "coupon" | null;
   invoice: { status: "pending" | "issued" | "error" | "skipped" | null; number: string | null; error: string | null };
 }
 
@@ -66,6 +67,8 @@ export interface AdminSlot {
   /** Saját óra: a customer.name a sorozat neve, nincs ügyfél, ár és fizetés. */
   own?: boolean;
   seriesId?: string;
+  /** A foglaláskor beváltott kupon (az ár már a kedvezményes ár). */
+  coupon?: { code: string; percent: number } | null;
 }
 
 export interface PricedSlot extends Required<Pick<Slot, "room" | "date" | "hour" | "durationMinutes">> {
@@ -75,8 +78,13 @@ export interface PricedSlot extends Required<Pick<Slot, "room" | "date" | "hour"
 export interface ValidBooking {
   lessonType: LessonType;
   customer: Customer;
+  /** Az idősávok ára a kupon kedvezményével csökkentve. */
   slots: PricedSlot[];
   total: number;
+  /** A beváltott kupon (null: nincs). */
+  coupon: AppliedCoupon | null;
+  /** A teljes (kedvezmény nélküli) ár — kuponnál ebből vonódik le a kedvezmény. */
+  fullTotal: number;
 }
 
 export const emailPattern = "[A-Za-z0-9.!#$%&'*+\\/=?^_`\\{\\|\\}~\\-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9\\-]*[A-Za-z0-9])?\\.)+[A-Za-z]{2,}";
@@ -158,6 +166,7 @@ export function validateBooking(
   input: unknown,
   now: Date = new Date(),
   config: RoomsConfig = defaultRoomsConfig,
+  coupon: AppliedCoupon | null = null,
 ): { booking: ValidBooking; error?: undefined } | { error: string; booking?: undefined } {
   if (!input || typeof input !== "object") {
     return { error: serverMessages("hu").missingData };
@@ -191,6 +200,7 @@ export function validateBooking(
 
   const seen = new Set<string>();
   const bookings: PricedSlot[] = [];
+  let fullTotal = 0;
   for (const raw of slots as Array<Partial<Slot> | null | undefined>) {
     const durationMinutes = raw?.durationMinutes ?? 60;
     if (!raw || !isRoom(raw.room)) {
@@ -208,7 +218,9 @@ export function validateBooking(
     if (bookings.some((existing) => overlaps(existing, slot))) {
       return { error: m.overlappingSlots };
     }
-    bookings.push({ ...slot, price: bookingPrice(slot, lessonType as LessonType, config) });
+    const fullPrice = bookingPrice(slot, lessonType as LessonType, config);
+    fullTotal += fullPrice;
+    bookings.push({ ...slot, price: discountedPrice(fullPrice, coupon?.percent) });
   }
   return {
     booking: {
@@ -216,6 +228,8 @@ export function validateBooking(
       customer: { name: customer.name.trim(), email: customer.email, phone: customer.phone.trim(), language: locale },
       slots: bookings,
       total: bookings.reduce((sum, slot) => sum + slot.price, 0),
+      coupon,
+      fullTotal,
     },
   };
 }

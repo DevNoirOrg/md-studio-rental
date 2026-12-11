@@ -4,13 +4,14 @@ import { bookingStore } from "@/lib/booking-store";
 import { randomBytes } from "node:crypto";
 import { validateBooking, validateBookingTime } from "@/lib/studio-booking";
 import { loadRoomsConfig } from "@/lib/rooms-store";
+import { couponFromInput } from "@/lib/coupons-store";
 import { scheduleCalendarSync } from "@/lib/calendar-schedule";
 import { notifyDecisionIfComplete, runInBackground, schedulePaymentJobs, startAdminBookingFlow } from "@/lib/payment-flow";
 
 export const dynamic = "force-dynamic";
 
 // az admin naptárban a foglaláshoz tartozó igény adatai (ügyfél, óratípus, fizetés, számla)
-const ADMIN_REQUEST_FIELDS = "id,customer,lesson_type,payment_status,payment_due,paid_at,paid_via,invoice_status,invoice_number,invoice_error";
+const ADMIN_REQUEST_FIELDS = "id,customer,lesson_type,payment_status,payment_due,paid_at,paid_via,invoice_status,invoice_number,invoice_error,coupon_code,coupon_percent";
 
 interface AdminSlotRow {
   id: string;
@@ -34,6 +35,8 @@ interface AdminSlotRow {
     invoice_status?: string | null;
     invoice_number?: string | null;
     invoice_error?: string | null;
+    coupon_code?: string | null;
+    coupon_percent?: number | null;
   };
 }
 
@@ -143,18 +146,21 @@ export async function POST(request: NextRequest) {
     } catch {
       return NextResponse.json({ error: "Érvénytelen kérésformátum." }, { status: 400, headers });
     }
-    const { booking, error } = validateBooking(input, new Date(), await loadRoomsConfig());
+    const resolved = await couponFromInput(input);
+    if (resolved.invalid) return NextResponse.json({ error: "A megadott kuponkód nem érvényes (nincs ilyen, vagy ki van kapcsolva)." }, { status: 400, headers });
+    const { booking, error } = validateBooking(input, new Date(), await loadRoomsConfig(), resolved.coupon);
     if (!booking) return NextResponse.json({ error }, { status: 400, headers });
     const created = await bookingStore<{ id?: string } | null>("rpc/create_admin_studio_request", {
       method: "POST",
       body: { p_customer: booking.customer, p_lesson_type: booking.lessonType,
-        p_token_hash: randomBytes(32).toString("hex"), p_slots: booking.slots },
+        p_token_hash: randomBytes(32).toString("hex"), p_slots: booking.slots, p_coupon: booking.coupon },
     });
     scheduleCalendarSync();
     // opcionális: fizetési link és/vagy bejutási infók az ügyfélnek
     const options = (input as { options?: { sendPaymentLink?: unknown; sendAccess?: unknown } }).options;
     const flow = { sendPaymentLink: options?.sendPaymentLink === true, sendAccess: options?.sendAccess === true };
-    if (created?.id && (flow.sendPaymentLink || flow.sendAccess)) {
+    // a 100%-os kuponnal ingyenes foglalás e-mail nélkül is „fizetve (kuponnal)” lesz
+    if (created?.id && (flow.sendPaymentLink || flow.sendAccess || (booking.coupon && booking.total === 0))) {
       const requestId = created.id;
       runInBackground("admin booking emails", () => startAdminBookingFlow(requestId, flow));
     }
@@ -209,6 +215,7 @@ export async function GET(request: NextRequest) {
             invoice: { status: studio_requests.invoice_status ?? null, number: studio_requests.invoice_number ?? null, error: studio_requests.invoice_error ?? null },
           },
           paymentStatus: studio_requests.payment_status ?? null,
+          ...(studio_requests.coupon_code ? { coupon: { code: studio_requests.coupon_code, percent: studio_requests.coupon_percent ?? 0 } } : {}),
         } : {}),
       })));
       if (page.length < 500) break;

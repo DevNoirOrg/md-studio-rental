@@ -117,11 +117,13 @@ export function receivedEmail({ locale, name, slots, paymentsEnabled }: {
 }
 
 /* ── 2. Döntés: elfogadva (fizetési linkkel vagy anélkül) / elutasítva ── */
-export function decisionEmail({ locale, name, approved, rejected, paymentUrl, due }: {
+export function decisionEmail({ locale, name, approved, rejected, paymentUrl, due, free = false }: {
   locale: Locale; name: string; approved: EmailSlot[]; rejected: EmailSlot[];
   /** null: az online fizetés ki van kapcsolva → nincs link. */
   paymentUrl: string | null;
   due: string | null;
+  /** 100%-os kuponnal ingyenes: nincs fizetés, a bejutási infók 24 órával előtte mennek. */
+  free?: boolean;
 }): Rendered {
   const en = locale === "en";
   if (approved.length === 0) {
@@ -140,7 +142,11 @@ export function decisionEmail({ locale, name, approved, rejected, paymentUrl, du
     ? (rejected.length ? "Good news: we've accepted part of your booking request. Accepted times:" : "Good news: we've accepted your booking request:")
     : (rejected.length ? "Jó hír: a foglalási igényed egy részét elfogadtuk. Az elfogadott időpontok:" : "Jó hír: elfogadtuk a foglalási igényedet:");
   const rejectedIntro = en ? "Unfortunately we couldn't accept these times:" : "Ezeket az időpontokat sajnos nem tudjuk vállalni:";
-  const payText = paymentUrl
+  const payText = free
+    ? (en
+      ? "Your booking is free with your coupon, so there's nothing to pay — it's final. We'll email you the access details (how to get in) 24 hours before your booking."
+      : "A foglalásod a kuponnal ingyenes, fizetni nem kell — a foglalás végleges. A bejutási infókat az időpont előtt 24 órával e-mailben küldjük.")
+    : paymentUrl
     ? (en
       ? `Your booking becomes final once you've paid. You can pay securely by card using the button below${due ? ` by ${formatDeadline(due, locale)}` : ""}.`
       : `A foglalás a fizetéssel válik véglegessé. Az alábbi gombbal biztonságosan, bankkártyával fizethetsz${due ? `, ${formatDeadline(due, locale)}-ig` : ""}.`)

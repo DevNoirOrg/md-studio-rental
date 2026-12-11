@@ -8,7 +8,7 @@ import { bookingStore } from "@/lib/booking-store";
 import type { ActionResult } from "@/lib/admin-types";
 import { supabaseServiceClient } from "@/lib/admin-auth";
 import {
-  LESSON_TYPES, MEDIA_BUCKET, ROOM_IDS, isValidDay, openingFor, roomsConfigFromRows,
+  LESSON_NAMES, LESSON_TYPES, MEDIA_BUCKET, ROOM_IDS, isValidDay, openingFor, roomsConfigFromRows,
   type LessonType, type RoomConfig,
 } from "@/lib/room-config";
 import { ROOMS_TAG } from "@/lib/rooms-store";
@@ -21,6 +21,7 @@ import { billingoConfigured, listBillingoOptions, type BillingoOption } from "@/
 import { markPaidManually, notifyDecisionIfComplete, runInBackground } from "@/lib/payment-flow";
 import { scheduleCalendarSync } from "@/lib/calendar-schedule";
 import { OWN_NAME_MAX, ownSeriesError, ownTimeError } from "@/lib/own-lessons";
+import { COUPON_CODE_PATTERN, normalizeCouponCode } from "@/lib/coupons";
 
 /*
   Az admin felület (Termek, Adminok) írási műveletei. Mindegyik:
@@ -55,7 +56,7 @@ const price = (label: string) =>
 const imagePath = z.string().regex(/^(\/[\w./-]+|images\/[\w./-]+)$/, "Érvénytelen képfájl.").max(300);
 const halfHour = z.number().min(0).max(24).refine((h) => Number.isInteger(h * 2), "Csak egész vagy fél óra adható meg.");
 
-const lessonNames: Record<LessonType, string> = { privat: "Privát óra", kiscsoportos: "Kiscsoportos óra", csoportos: "Csoportos óra" };
+const lessonNames = LESSON_NAMES;
 const dayNames = ["hétfő", "kedd", "szerda", "csütörtök", "péntek", "szombat", "vasárnap"];
 
 const roomSchema = z.object({
@@ -74,11 +75,12 @@ const roomSchema = z.object({
   light: text(300, "Világítás"),
   extras: z.array(required(80, "Extra")).max(20),
   description: text(2000, "Leírás"),
-  lessonTypes: z.array(z.enum(LESSON_TYPES)).max(3),
+  lessonTypes: z.array(z.enum(LESSON_TYPES)).max(LESSON_TYPES.length),
   prices: z.object({
     privat: price(`${lessonNames.privat} óradíja`),
     kiscsoportos: price(`${lessonNames.kiscsoportos} óradíja`),
     csoportos: price(`${lessonNames.csoportos} óradíja`),
+    forgatas: price(`${lessonNames.forgatas} óradíja`),
   }),
   hours: z.array(z.object({ closed: z.boolean(), open: halfHour, close: halfHour })).length(7),
   // angol szövegek (üres = az angol oldalon magyarul jelenik meg)
@@ -177,7 +179,7 @@ const paragraphs = (label: string) => z.array(text(2000, label)).max(20);
 const pageContentSchema = z.object({
   lessonTitle: text(200, "1. lépés címe"),
   lessonLead: text(300, "1. lépés alcíme"),
-  lessons: z.object({ privat: lessonTextSchema, kiscsoportos: lessonTextSchema, csoportos: lessonTextSchema }),
+  lessons: z.object({ privat: lessonTextSchema, kiscsoportos: lessonTextSchema, csoportos: lessonTextSchema, forgatas: lessonTextSchema }),
   intro: paragraphs("Bevezető bekezdés"),
   approvalTitle: text(200, "Jóváhagyás címe"),
   approval: paragraphs("Jóváhagyás bekezdés"),
@@ -438,5 +440,67 @@ export async function updateOwnOccurrence(slotIdInput: string, input: unknown): 
     }
     scheduleCalendarSync();
     return { ok: true, message: "Az alkalom módosítva." };
+  });
+}
+
+// ---------------------------------------------------------------------
+//  Kuponok (admin → Kuponok)
+// ---------------------------------------------------------------------
+const couponSchema = z.object({
+  code: z.string().transform((v) => normalizeCouponCode(v))
+    .pipe(z.string().regex(COUPON_CODE_PATTERN, "Kód: 3–32 karakter, csak betű (ékezet nélkül), szám, kötőjel és aláhúzás.")),
+  percent: z.number({ error: "Kedvezmény: adj meg egy számot." }).int("Kedvezmény: egész szám legyen.")
+    .min(1, "Kedvezmény: legalább 1%.").max(100, "Kedvezmény: legfeljebb 100%."),
+  note: text(200, "Megjegyzés"),
+  active: z.boolean(),
+});
+const couponId = z.string().uuid("Érvénytelen kupon.");
+
+function couponError(err: unknown): ActionResult | null {
+  const code = (err as { code?: string }).code;
+  if (code === "23505") return fail("Ilyen kódú kupon már van.");
+  if (code === "23503") return fail("Ezt a kupont már felhasználták, ezért nem törölhető — kapcsold ki helyette.");
+  return null;
+}
+
+export async function createCoupon(input: unknown): Promise<ActionResult> {
+  return run(async (email) => {
+    const data = couponSchema.parse(input);
+    try {
+      await bookingStore("coupons", { method: "POST", body: { ...data, updated_at: new Date().toISOString(), updated_by: email } });
+    } catch (err) {
+      const handled = couponError(err);
+      if (handled) return handled;
+      throw err;
+    }
+    return { ok: true, message: `Kupon létrehozva: ${data.code}.` };
+  });
+}
+
+export async function updateCoupon(idInput: string, input: unknown): Promise<ActionResult> {
+  return run(async (email) => {
+    const id = couponId.parse(idInput);
+    const data = couponSchema.parse(input);
+    try {
+      await bookingStore(`coupons?id=eq.${id}`, { method: "PATCH", body: { ...data, updated_at: new Date().toISOString(), updated_by: email } });
+    } catch (err) {
+      const handled = couponError(err);
+      if (handled) return handled;
+      throw err;
+    }
+  });
+}
+
+export async function deleteCoupon(idInput: string): Promise<ActionResult> {
+  return run(async () => {
+    const id = couponId.parse(idInput);
+    try {
+      await bookingStore(`coupons?id=eq.${id}`, { method: "DELETE" });
+    } catch (err) {
+      const handled = couponError(err);
+      if (handled) return handled;
+      throw err;
+    }
+    return { ok: true, message: "Kupon törölve." };
   });
 }

@@ -17,6 +17,7 @@ import {
   UserRoundGroup,
   MousePointerClick,
   Plus,
+  Clapperboard,
 } from "lucide-react";
 import SiteHeader from "@/components/SiteHeader";
 import SiteFooter from "@/components/SiteFooter";
@@ -28,12 +29,14 @@ import {
   validateBookingTime, rooms, emailPattern, bookingPrice, endHour, overlaps, formatBookingHour,
   type LessonType, type Room, type Slot, type StoredSlot,
 } from "@/lib/studio-booking";
-import { openingFor, roomAllows, roomLabel, weeklyRange, type RoomsConfig } from "@/lib/room-config";
+import { LESSON_TYPES, openingFor, roomAllows, roomLabel, weeklyRange, type RoomsConfig } from "@/lib/room-config";
 import { useRoomsConfig } from "@/components/RoomsConfigContext";
 import { withBase } from "@/lib/base-path";
 import { useLocale } from "@/components/LocaleContext";
 import { intlLocale, type Locale } from "@/lib/i18n";
 import type { PageContent } from "@/lib/page-content";
+import { discountedPrice } from "@/lib/coupons";
+import { useCoupon } from "@/components/useCoupon";
 
 type CalendarView = "day" | "week" | "month";
 interface RoomRequest { room: Room; id: number; scroll?: boolean }
@@ -42,10 +45,11 @@ const lessonIcons: Record<LessonType, typeof UserRound> = {
   privat: UserRound,
   kiscsoportos: UsersRound,
   csoportos: UserRoundGroup,
+  forgatas: Clapperboard,
 };
 // Az óratípus-kártyák szövege az adminban szerkeszthető (admin → Szövegek).
 const lessonTypes = (content: PageContent) =>
-  (["privat", "kiscsoportos", "csoportos"] as const).map((id) => ({ id, ...content.lessons[id], Icon: lessonIcons[id] }));
+  LESSON_TYPES.map((id) => ({ id, ...content.lessons[id], Icon: lessonIcons[id] }));
 
 const viewIds: CalendarView[] = ["day", "week", "month"];
 
@@ -139,7 +143,9 @@ function BookingDialog({ onClose, slots, lessonType }: { onClose: (submitted: bo
   const sendingRef = useRef(false);
   const [consents, setConsents] = useState(emptyConsents);
   const [consentTried, setConsentTried] = useState(false);
+  const coupon = useCoupon();
   const totalPrice = slots.reduce((total, slot) => total + bookingPrice(slot, lessonType, config), 0);
+  const payPrice = slots.reduce((total, slot) => total + discountedPrice(bookingPrice(slot, lessonType, config), coupon.percent), 0);
   const sortedSlots = [...slots].sort((a, b) =>
     a.date.localeCompare(b.date) || a.hour - b.hour || a.room.localeCompare(b.room),
   );
@@ -189,6 +195,7 @@ function BookingDialog({ onClose, slots, lessonType }: { onClose: (submitted: bo
           language: locale,
           lessonType,
           slots,
+          ...(coupon.submitCode ? { couponCode: coupon.submitCode } : {}),
           customer: {
             name: nameInput.value.trim(),
             email: emailInput.value,
@@ -351,6 +358,53 @@ function BookingDialog({ onClose, slots, lessonType }: { onClose: (submitted: bo
                   {t.phoneHint}
                 </p>
               </div>
+              <div>
+                <label htmlFor="booking-coupon" className="mb-2.5 ml-3 block text-[11px] font-extrabold uppercase tracking-widest text-gray-400">
+                  {t.coupon}
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="booking-coupon"
+                    name="coupon"
+                    type="text"
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    disabled={sending}
+                    maxLength={40}
+                    value={coupon.input}
+                    aria-describedby="booking-coupon-status"
+                    onChange={(event) => coupon.change(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void coupon.apply();
+                      }
+                    }}
+                    className={`${dialogInput} min-w-0 uppercase`}
+                  />
+                  {coupon.applied ? (
+                    <button type="button" disabled={sending} onClick={coupon.remove}
+                      className="shrink-0 rounded-2xl bg-gray-100 px-4 text-sm font-extrabold text-gray-700 transition-colors hover:bg-gray-200">
+                      {t.couponRemove}
+                    </button>
+                  ) : (
+                    <button type="button" disabled={sending || !coupon.input.trim() || coupon.status === "checking"} onClick={() => void coupon.apply()}
+                      className="shrink-0 rounded-2xl bg-black px-5 text-sm font-extrabold text-white transition-colors hover:bg-[#40CFD5] hover:text-black disabled:opacity-40">
+                      {coupon.status === "checking" ? t.couponChecking : t.couponApply}
+                    </button>
+                  )}
+                </div>
+                <p id="booking-coupon-status" role="status" className="ml-3 mt-2 min-h-[1rem] text-xs font-semibold">
+                  {coupon.applied ? (
+                    <span className="text-[#087c81]">✓ {t.couponValid(coupon.applied.code, coupon.applied.percent)}</span>
+                  ) : coupon.status === "invalid" ? (
+                    <span className="text-red-700">{t.couponInvalid}</span>
+                  ) : coupon.status === "error" ? (
+                    <span className="text-red-700">{t.couponCheckFailed}</span>
+                  ) : null}
+                </p>
+              </div>
               <ConsentChecks
                 idPrefix="booking"
                 values={consents}
@@ -403,10 +457,28 @@ function BookingDialog({ onClose, slots, lessonType }: { onClose: (submitted: bo
                 </li>
               ))}
             </ul>
-            <div className="mt-4 flex items-center justify-between gap-3 border-t border-[#40CFD5]/40 pt-4">
-              <span className="text-sm font-bold text-black">{t.total}</span>
-              <span className="text-xl font-extrabold text-[#087c81]">{fmt.currency.format(totalPrice)}</span>
-            </div>
+            {coupon.applied ? (
+              <div className="mt-4 space-y-1.5 border-t border-[#40CFD5]/40 pt-4 text-sm">
+                <div className="flex items-center justify-between gap-3 text-gray-600">
+                  <span>{t.fullPrice}</span>
+                  <span className="font-bold line-through">{fmt.currency.format(totalPrice)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3 font-semibold text-[#087c81]">
+                  <span>{t.discount(coupon.applied.percent)}</span>
+                  <span>−{fmt.currency.format(totalPrice - payPrice)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="font-bold text-black">{t.toPay}</span>
+                  <span className="text-xl font-extrabold text-[#087c81]">{fmt.currency.format(payPrice)}</span>
+                </div>
+                {payPrice === 0 && <p className="text-xs font-semibold text-gray-600">{t.freeNote}</p>}
+              </div>
+            ) : (
+              <div className="mt-4 flex items-center justify-between gap-3 border-t border-[#40CFD5]/40 pt-4">
+                <span className="text-sm font-bold text-black">{t.total}</span>
+                <span className="text-xl font-extrabold text-[#087c81]">{fmt.currency.format(totalPrice)}</span>
+              </div>
+            )}
           </aside>
           </div>
         )}
@@ -1389,7 +1461,7 @@ export default function BookingPage({ content }: { content: PageContent }) {
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3 md:gap-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 md:gap-5">
             {types.map(({ id, title, capacity, description, Icon }, index) => {
               const selected = selectedType === id;
               // Ha egyik teremben sem foglalható (adminban kikapcsolták), nem választható.
@@ -1427,7 +1499,7 @@ export default function BookingPage({ content }: { content: PageContent }) {
                   <span className="text-xl font-extrabold text-black sm:text-2xl">
                     {title}
                   </span>
-                  <span className="mt-2 font-bold text-[#179da3]">{d.steps.max} {capacity}</span>
+                  {capacity.trim() && <span className="mt-2 font-bold text-[#179da3]">{d.steps.max} {capacity}</span>}
                   <span className="mt-3 max-w-xs text-sm leading-relaxed text-gray-600">
                     {bookable ? description : d.steps.notBookableNow}
                   </span>

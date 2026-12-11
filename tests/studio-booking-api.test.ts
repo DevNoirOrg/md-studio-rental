@@ -16,6 +16,7 @@ const hooks = registerHooks({
 });
 const { POST, GET } = await import("../app/api/studio-bookings/route.ts");
 const { POST: decide } = await import("../app/api/studio-bookings/decision/route.ts");
+const { GET: checkCoupon } = await import("../app/api/coupons/route.ts");
 hooks.deregister();
 
 const input = (hour = 14) => ({
@@ -111,8 +112,8 @@ test("booking API and real PostgreSQL transactions cover decisions, conflicts an
     const body = options.body && JSON.parse(options.body);
     try {
       if (parsed.pathname.endsWith("/rpc/create_studio_request")) {
-        const result = await db.query("select create_studio_request($1, $2, $3, $4) as result",
-          [body.p_customer, body.p_lesson_type, body.p_token_hash, body.p_slots]);
+        const result = await db.query("select create_studio_request($1, $2, $3, $4, $5) as result",
+          [body.p_customer, body.p_lesson_type, body.p_token_hash, body.p_slots, body.p_coupon ?? null]);
         return Response.json(result.rows[0].result);
       }
       if (parsed.pathname.endsWith("/rpc/decide_studio_request")) {
@@ -123,6 +124,13 @@ test("booking API and real PostgreSQL transactions cover decisions, conflicts an
       if (options.method === "DELETE") {
         await db.query("delete from studio_requests where id = $1", [parsed.searchParams.get("id").slice(3)]);
         return new Response(null, { status: 204 });
+      }
+      if (parsed.pathname.endsWith("/coupons")) {
+        // a kód nagybetűs (code=eq.X), csak az aktív kupon számít
+        assert.equal(parsed.searchParams.get("active"), "is.true");
+        const result = await db.query("select id, code, percent from coupons where code = $1 and active",
+          [parsed.searchParams.get("code").slice(3)]);
+        return Response.json(result.rows);
       }
       assert.ok(parsed.pathname.endsWith("/studio_slots"));
       if (failReads) return Response.json({ code: "test_outage" }, { status: 503 });
@@ -260,6 +268,42 @@ test("booking API and real PostgreSQL transactions cover decisions, conflicts an
       failReads = true;
       assert.equal((await GET(calendarRequest())).status, 503);
       failReads = false;
+    });
+
+    await t.test("coupons: case-insensitive check, discounted stored prices, invalid or inactive code rejected", async () => {
+      mailMode = "accepted";
+      const check = async (code) => (await checkCoupon(new Request(`http://localhost/api/coupons?code=${encodeURIComponent(code)}`))).json();
+      assert.deepEqual(await check(" tanar50 "), { valid: true, code: "TANAR50", percent: 50 });
+      assert.deepEqual(await check("NINCS-ILYEN"), { valid: false });
+      assert.deepEqual(await check("x"), { valid: false });
+
+      const day = (date, hour = 10) => ({ ...input(hour), slots: [{ room: "Opera - Nagy Terem", date, hour, durationMinutes: 90 }] });
+      // érvénytelen kód → 400, semmi nem mentődik
+      const before = (await db.query("select count(*)::integer as n from studio_requests")).rows[0].n;
+      const bad = await POST(request({ ...day("2099-10-20"), couponCode: "ROSSZKOD" }));
+      assert.equal(bad.status, 400);
+      assert.match((await bad.json()).error, /kuponkód/);
+      assert.equal((await db.query("select count(*)::integer as n from studio_requests")).rows[0].n, before);
+
+      // 50%: az idősáv ára a fele (4500 → 2250), a foglalás eltárolja a kupont, az értesítőben is látszik
+      assert.equal((await POST(request({ ...day("2099-10-20"), couponCode: "tanar50" }))).status, 200);
+      const half = (await db.query("select s.price, r.coupon_code, r.coupon_percent, r.coupon_id is not null as linked from studio_slots s join studio_requests r on r.id = s.request_id where s.date='2099-10-20'")).rows[0];
+      assert.deepEqual(half, { price: 2250, coupon_code: "TANAR50", coupon_percent: 50, linked: true });
+      assert.ok(payload.text.includes("Kupon: TANAR50 (−50%)"));
+
+      // 100%: ingyenes (0 Ft); többször is felhasználható
+      assert.equal((await POST(request({ ...day("2099-10-21"), couponCode: "TANAR100" }))).status, 200);
+      assert.equal((await POST(request({ ...day("2099-10-22"), couponCode: "TANAR100" }))).status, 200);
+      const free = (await db.query("select price from studio_slots where date in ('2099-10-21','2099-10-22')")).rows;
+      assert.deepEqual(free.map((r) => r.price), [0, 0]);
+      assert.ok(payload.text.includes("ingyenes"));
+
+      // kikapcsolt kupon nem használható
+      await db.exec("update coupons set active = false where code = 'TANAR50'");
+      assert.equal((await POST(request({ ...day("2099-10-23"), couponCode: "TANAR50" }))).status, 400);
+      assert.deepEqual(await check("TANAR50"), { valid: false });
+      // felhasznált kupon nem törölhető
+      await assert.rejects(db.exec("delete from coupons where code = 'TANAR50'"), /foreign key/);
     });
 
     await t.test("calendar pagination includes more than 500 bookings", async () => {

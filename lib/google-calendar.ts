@@ -1,7 +1,7 @@
 import { createSign } from "node:crypto";
 import { bookingStore } from "./booking-store.ts";
 import { withBase } from "./base-path.ts";
-import { ROOM_IDS, type LessonType, type Room } from "./room-config.ts";
+import { LESSON_NAMES, ROOM_IDS, type LessonType, type Room } from "./room-config.ts";
 import { endHour, formatBookingHour, type Customer } from "./studio-booking.ts";
 
 /*
@@ -41,11 +41,7 @@ const TIME_ZONE = "Europe/Budapest";
 const API = "https://www.googleapis.com/calendar/v3";
 const BATCH = 100;
 
-const lessonNames: Record<LessonType, string> = {
-  privat: "Privát óra",
-  kiscsoportos: "Kiscsoportos óra",
-  csoportos: "Csoportos óra",
-};
+const lessonNames: Record<LessonType, string> = LESSON_NAMES;
 
 interface ServiceAccount {
   client_email: string;
@@ -171,6 +167,8 @@ export interface CalendarSlot {
   customer: Customer;
   /** Az igény fizetési állapota: awaiting → a címben „(fizetésre vár)”. */
   paymentStatus?: string | null;
+  /** A foglaláskor beváltott kupon (az ár már a kedvezményes ár). */
+  coupon?: { code: string; percent: number } | null;
 }
 
 const currency = new Intl.NumberFormat("hu-HU", { style: "currency", currency: "HUF", maximumFractionDigits: 0 });
@@ -211,7 +209,8 @@ export function buildEvent(slot: CalendarSlot, adminUrl?: string) {
     `Óratípus: ${lesson}`,
     `Időpont: ${start}–${formatBookingHour(end)} (${slot.durationMinutes} perc)`,
     `Ár: ${currency.format(slot.price)}`,
-    ...(slot.paymentStatus === "awaiting" ? ["Fizetés: még nincs kifizetve"] : slot.paymentStatus === "paid" ? ["Fizetés: fizetve"] : []),
+    ...(slot.coupon ? [`Kupon: ${slot.coupon.code} (−${slot.coupon.percent}%)`] : []),
+    ...(slot.paymentStatus === "awaiting" ? ["Fizetés: még nincs kifizetve"] : slot.paymentStatus === "paid" ? [slot.price === 0 && slot.coupon ? "Fizetés: ingyenes (kupon)" : "Fizetés: fizetve"] : []),
     ...(adminUrl ? ["", `Megnyitás az adminban: ${adminUrl}`] : []),
     "",
     "Ezt az eseményt a foglalási rendszer kezeli — itt ne módosítsd, mert felülíródhat.",
@@ -286,7 +285,7 @@ interface DirtyRow {
   /** Melyik naptárba írtuk utoljára (null: még sehova, vagy a termenkénti naptárak előtt — a közösbe). */
   gcal_calendar_id?: string | null;
   gcal_synced_at?: string | null;
-  studio_requests: { customer: Customer; lesson_type: LessonType; payment_status?: string | null } | null;
+  studio_requests: { customer: Customer; lesson_type: LessonType; payment_status?: string | null; coupon_code?: string | null; coupon_percent?: number | null } | null;
 }
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 500);
@@ -338,7 +337,7 @@ async function runSync(): Promise<SyncResult> {
 
   // 2) új / módosult idősávok
   const dirty = await bookingStore<DirtyRow[]>(
-    `studio_slots?select=id,room,date,hour,duration_minutes,price,status,gcal_calendar_id,gcal_synced_at,studio_requests(customer,lesson_type,payment_status)&gcal_dirty=is.true&order=date,hour&limit=${BATCH}`,
+    `studio_slots?select=id,room,date,hour,duration_minutes,price,status,gcal_calendar_id,gcal_synced_at,studio_requests(customer,lesson_type,payment_status,coupon_code,coupon_percent)&gcal_dirty=is.true&order=date,hour&limit=${BATCH}`,
   );
   for (const row of dirty) {
     // csak akkor jelöljük késznek, ha közben nem változott (különben a következő szinkron újra elvégzi)
@@ -356,6 +355,7 @@ async function runSync(): Promise<SyncResult> {
           id: row.id, room: row.room, date: row.date, hour: Number(row.hour), durationMinutes: row.duration_minutes,
           price: row.price, lessonType: row.studio_requests!.lesson_type, customer: row.studio_requests!.customer,
           paymentStatus: row.studio_requests!.payment_status ?? null,
+          coupon: row.studio_requests!.coupon_code ? { code: row.studio_requests!.coupon_code, percent: row.studio_requests!.coupon_percent ?? 0 } : null,
         };
         // másik naptárban van (pl. a közösben) → áthelyezés, hogy ne legyen duplikált esemény
         if (current && current !== target) {

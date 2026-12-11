@@ -15,7 +15,7 @@ import { openingFor, roomAllows, roomLabel, type RoomsConfig } from "@/lib/room-
 type CalendarView = "day" | "week" | "month";
 
 /** Rövid létszám-jelölés az időpontkártyán (kevesebb helyet foglal, mint az óratípus neve). */
-const headcountLabel: Record<LessonType, string> = { privat: "1–3", kiscsoportos: "4+", csoportos: "18+" };
+const headcountLabel: Record<LessonType, string> = { privat: "1–3", kiscsoportos: "4+", csoportos: "18+", forgatas: "Forgatás" };
 
 function dateKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -323,7 +323,7 @@ export default function AdminCalendar({ config, initialDate, initialRoom, paymen
                   storedSlots={ready ? slots : []}
                   availabilityReady={ready} now={now}
                   onSelect={selectSlot} onResize={resizeSlot} onRemove={removeSlot} removeOnClick
-                  bookingLabel={(slot) => slot.own ? slot.customer.name : `${slot.customer.name}${slot.customer.language === "en" ? " (EN)" : ""} · ${headcountLabel[slot.lessonType] ?? ""}`}
+                  bookingLabel={(slot) => slot.own ? slot.customer.name : `${slot.customer.name}${slot.customer.language === "en" ? " (EN)" : ""} · ${headcountLabel[slot.lessonType] ?? ""}${slot.coupon ? ` · ${slot.coupon.code}` : ""}`}
                   onBookingClick={(slot, trigger) => {
                     bookingTrigger.current = trigger;
                     setDeleted(false);

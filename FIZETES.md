@@ -39,6 +39,17 @@ sztornó: a Billingóban.
 Az adminban felvett foglalásnál a **„Bejutási infók küldése”** pipa ugyanígy működik: azonnal megy egy visszaigazolás
 (a 24 órán belüli napok bejutási infóival), a többi nap infói 24 órával előtte.
 
+## Kuponok (admin → Kuponok)
+
+- A foglalási űrlapon (és az admin foglalásnál) megadható **kuponkód** %-os kedvezményt ad; a kis- és nagybetű mindegy.
+  Egy kód több foglalásnál is használható, foglalásonként egy kód. A kuponos igényt is jóvá kell hagyni.
+- Az árak a foglaláskor kedvezményesen mentődnek (a stúdió értesítőjében, a döntési oldalon, az admin kártyáján és a
+  Google Naptár eseményben is látszik a kód). A kupon későbbi módosítása a korábbi foglalásokat nem érinti; átfoglaláskor
+  a kedvezményes ár marad.
+- **100%-os kupon:** a foglalás ingyenes — jóváhagyáskor „fizetve (kuponnal)” lesz, nincs fizetési link és számla;
+  a bejutási infók 24 órával az időpont előtt mennek (24 órán belüli időpontnál azonnal).
+- Felhasznált kupon nem törölhető, csak kikapcsolható (kikapcsolva azonnal érvénytelen).
+
 ## Havi bejutási kódok
 
 Admin → Fizetés és e-mailek:
@@ -58,6 +69,7 @@ Supabase → SQL Editor: futtasd le sorban (mind nem destruktív, újrafuttathat
 1. `supabase/2026-11-page-content.sql` (ha még nem futott — ez hozza létre a beállítások tábláját),
 2. `supabase/2026-11-payments.sql`,
 3. `supabase/2026-11-calendars-reminders.sql` (termenkénti naptárak, 24 órás emlékeztetők).
+4. `supabase/2026-12-forgatas-kuponok.sql` (Forgatás óratípus az Astoria termekben, kuponok).
 
 ## 2. Stripe
 

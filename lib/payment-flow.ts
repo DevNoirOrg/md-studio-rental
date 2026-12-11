@@ -44,7 +44,7 @@ export const REQUEST_SELECT = [
   "payment_reminded_at", "stripe_session_id", "stripe_session_expires_at", "stripe_payment_intent", "paid_at",
   "paid_via", "paid_amount", "billing", "invoice_status", "invoice_id", "invoice_number", "invoice_error",
   "invoice_attempts", "invoice_claimed_at", "access_sent_at", "studio_paid_notified_at", "access_reminders_enabled",
-  "payment_overdue_notified_at",
+  "payment_overdue_notified_at", "coupon_code", "coupon_percent",
   "studio_slots(id,room,date,hour,duration_minutes,price,status)",
 ].join(",");
 
@@ -71,7 +71,7 @@ export interface RequestRow {
   stripe_session_expires_at: string | null;
   stripe_payment_intent: string | null;
   paid_at: string | null;
-  paid_via: "stripe" | "manual" | null;
+  paid_via: "stripe" | "manual" | "coupon" | null;
   paid_amount: number | null;
   billing: BillingAddress | null;
   invoice_status: "pending" | "issued" | "error" | "skipped" | null;
@@ -84,6 +84,8 @@ export interface RequestRow {
   studio_paid_notified_at: string | null;
   access_reminders_enabled: boolean;
   payment_overdue_notified_at: string | null;
+  coupon_code: string | null;
+  coupon_percent: number | null;
   studio_slots: SlotRow[];
 }
 
@@ -178,7 +180,8 @@ export async function sendReceivedEmail(input: {
   const slots = input.slots.map((s) => ({ roomLabel: roomLabel(config, s.room), date: s.date, hour: s.hour, durationMinutes: s.durationMinutes, price: s.price }));
   await sendMail({
     to: input.customer.email, replyTo: studioReplyTo(),
-    ...receivedEmail({ locale, name: input.customer.name, slots, paymentsEnabled: paymentsActive(settings) }),
+    // 100%-os kuponnal (0 Ft) nincs fizetési link → a „stúdió visszaigazolása után végleges” szöveg
+    ...receivedEmail({ locale, name: input.customer.name, slots, paymentsEnabled: paymentsActive(settings) && slots.some((s) => s.price > 0) }),
   });
 }
 
@@ -198,8 +201,12 @@ export async function notifyDecisionIfComplete(requestId: string): Promise<void>
   const locale = requestLocale(r);
   let link: string | null = null;
   let due: string | null = null;
+  // 100%-os kupon: nincs mit fizetni → azonnal „fizetve (kuponnal)”, számla nélkül
+  const free = isFreeBooking(r, approved);
   try {
-    if (approved.length && paymentsActive(settings)) {
+    if (free) {
+      await markFree(r.id);
+    } else if (approved.length && paymentsActive(settings)) {
       const start = firstStart(approved)!;
       const dueMs = computeDue(Date.now(), start, settings);
       due = dueMs ? new Date(dueMs).toISOString() : null;
@@ -210,14 +217,36 @@ export async function notifyDecisionIfComplete(requestId: string): Promise<void>
     const config = await roomsFor(locale);
     await mailCustomer(r, decisionEmail({
       locale, name: r.customer.name, approved: toEmailSlots(approved, config), rejected: toEmailSlots(rejected, config),
-      paymentUrl: link, due,
+      paymentUrl: link, due, free,
     }));
   } catch (err) {
     // a következő döntésnél / admin műveletnél újra megpróbálja
     console.error("Decision email failed.", { message: (err as Error).message });
-    await update(r.id, { decision_notified_at: null, payment_status: null, payment_due: null }).catch(() => {});
+    await update(r.id, {
+      decision_notified_at: null, payment_status: null, payment_due: null,
+      ...(free ? { paid_at: null, paid_via: null, paid_amount: null, invoice_status: null, access_reminders_enabled: false } : {}),
+    }).catch(() => {});
     throw err;
   }
+  // ingyenes foglalás 24 órán belüli időponttal: a bejutási infók azonnal mennek (a többit 24 órával előtte küldjük)
+  if (free && bookingDays(approved).some((d) => accessDueNow(d, Date.now()))) {
+    await sendAccessInfo(r, settings, { paid: false }).catch((err) =>
+      console.error("Access info for free booking failed.", { message: (err as Error).message }));
+  }
+}
+
+/** Az elfogadott időpontokra nincs mit fizetni (100%-os kupon). */
+export function isFreeBooking(r: Pick<RequestRow, "coupon_code">, approved: SlotRow[]): boolean {
+  return !!r.coupon_code && approved.length > 0 && amountOf(approved) === 0;
+}
+
+/** Ingyenes (kuponos) foglalás: fizetve, kuponnal — nincs fizetési link, számla; a bejutási infók 24 órával előtte mennek. */
+async function markFree(requestId: string): Promise<void> {
+  await update(requestId, {
+    payment_status: "paid", payment_due: null, paid_at: nowIso(), paid_via: "coupon", paid_amount: 0,
+    invoice_status: "skipped", access_reminders_enabled: true,
+  });
+  await refreshCalendar(requestId);
 }
 
 // ---------------------------------------------------------------------
@@ -230,6 +259,16 @@ export async function startAdminBookingFlow(requestId: string, options: { sendPa
   const locale = requestLocale(r);
   const approved = approvedSlots(r);
   const config = await roomsFor(locale);
+  if (isFreeBooking(r, approved)) {
+    // 100%-os kupon: nincs fizetés; „bejutási infók küldése” (vagy fizetési link) esetén a visszaigazolás megy
+    if (!(await claim(r.id, { paid_at: "is.null" }, {
+      decision_notified_at: nowIso(), payment_status: "paid", payment_due: null, paid_at: nowIso(), paid_via: "coupon",
+      paid_amount: 0, invoice_status: "skipped", access_reminders_enabled: options.sendAccess || options.sendPaymentLink,
+    }))) return;
+    await refreshCalendar(r.id);
+    if (options.sendAccess || options.sendPaymentLink) await sendAccessInfo(r, settings, { paid: false });
+    return;
+  }
   if (options.sendPaymentLink && paymentsActive(settings) && approved.length) {
     const dueMs = computeDue(Date.now(), firstStart(approved)!, settings);
     const due = dueMs ? new Date(dueMs).toISOString() : null;

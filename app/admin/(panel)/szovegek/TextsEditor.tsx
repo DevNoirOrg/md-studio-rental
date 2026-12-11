@@ -6,11 +6,11 @@ import {
   Button, Card, Field, IconButton, PageHeader, SaveBar, StringListEditor, inputCls, isSame, textareaCls, useSaver,
 } from "@/components/admin/ui";
 import type { EditInfo } from "@/lib/admin-types";
-import type { LessonType } from "@/lib/room-config";
+import { LESSON_NAMES, LESSON_TYPES, type LessonType } from "@/lib/room-config";
 import type { PageContent, PageContentSettings, StudioFees } from "@/lib/page-content";
 
-const lessonIds: LessonType[] = ["privat", "kiscsoportos", "csoportos"];
-const lessonAdminNames: Record<LessonType, string> = { privat: "Privát óra", kiscsoportos: "Kiscsoportos óra", csoportos: "Csoportos óra" };
+const lessonIds: readonly LessonType[] = LESSON_TYPES;
+const lessonAdminNames = LESSON_NAMES;
 
 /** Bekezdések listája: minden bekezdés egy többsoros mező (hozzáadás, sorrend, törlés). */
 function ParagraphsEditor({ items, onChange, addLabel = "+ Új bekezdés", placeholders = [] }: {
@@ -57,7 +57,7 @@ function ContentForm({ lang, value, hu, onChange }: {
 
   return (
     <div className="space-y-6">
-      <Card title="1. lépés: óratípusok" description="A „Milyen órát tartanál?” rész címe, alcíme és a három óratípus kártyája. Az óradíjakat és hogy melyik teremben foglalható, a Termek menüben állíthatod.">
+      <Card title="1. lépés: óratípusok" description="A „Milyen órát tartanál?” rész címe, alcíme és a négy óratípus kártyája. Az óradíjakat és hogy melyik teremben foglalható, a Termek menüben állíthatod.">
         <div className="grid gap-5 md:grid-cols-2">
           <Field label="Cím" htmlFor={id("lessonTitle")} hint={hint(hu.lessonTitle)}>
             <input id={id("lessonTitle")} className={inputCls} value={value.lessonTitle} placeholder={ph(hu.lessonTitle)}
@@ -68,7 +68,7 @@ function ContentForm({ lang, value, hu, onChange }: {
               onChange={(e) => set("lessonLead", e.target.value)} />
           </Field>
         </div>
-        <div className="mt-6 grid gap-4 lg:grid-cols-3">
+        <div className="mt-6 grid gap-4 md:grid-cols-2">
           {lessonIds.map((type) => {
             const l = value.lessons[type];
             const setL = (patch: Partial<typeof l>) =>
@@ -80,7 +80,7 @@ function ContentForm({ lang, value, hu, onChange }: {
                   <input id={id(`${type}-title`)} className={inputCls} value={l.title} placeholder={ph(hu.lessons[type].title)}
                     onChange={(e) => setL({ title: e.target.value })} />
                 </Field>
-                <Field label="Létszám (a „Max.” után)" htmlFor={id(`${type}-capacity`)} hint={hint(hu.lessons[type].capacity)}>
+                <Field label="Létszám (a „Max.” után; üresen nem jelenik meg)" htmlFor={id(`${type}-capacity`)} hint={hint(hu.lessons[type].capacity)}>
                   <input id={id(`${type}-capacity`)} className={inputCls} value={l.capacity} placeholder={ph(hu.lessons[type].capacity)}
                     onChange={(e) => setL({ capacity: e.target.value })} />
                 </Field>

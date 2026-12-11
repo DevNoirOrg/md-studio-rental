@@ -15,8 +15,16 @@ export const ROOM_IDS = [
 ] as const;
 export type Room = (typeof ROOM_IDS)[number];
 
-export const LESSON_TYPES = ["privat", "kiscsoportos", "csoportos"] as const;
+export const LESSON_TYPES = ["privat", "kiscsoportos", "csoportos", "forgatas"] as const;
 export type LessonType = (typeof LESSON_TYPES)[number];
+
+/** Az óratípusok neve (admin, e-mailek, naptár). A foglalóoldal kártyáinak szövege az adminban szerkeszthető. */
+export const LESSON_NAMES: Record<LessonType, string> = {
+  privat: "Privát óra",
+  kiscsoportos: "Kiscsoportos óra",
+  csoportos: "Csoportos óra",
+  forgatas: "Forgatás",
+};
 
 export const MEDIA_BUCKET = "rental";
 
@@ -68,7 +76,8 @@ export const WEEKDAY_NAMES = ["Hétfő", "Kedd", "Szerda", "Csütörtök", "Pén
 
 const everyDay = (open: number, close: number): DayHours[] =>
   Array.from({ length: 7 }, () => ({ closed: false, open, close }));
-const samePrice = (price: number): Record<LessonType, number> => ({ privat: price, kiscsoportos: price, csoportos: price });
+// A forgatás díja minden teremben 20 000 Ft / óra (alapérték; az adminban termenként átírható).
+const samePrice = (price: number): Record<LessonType, number> => ({ privat: price, kiscsoportos: price, csoportos: price, forgatas: 20000 });
 
 export const defaultRoomsConfig: RoomsConfig = {
   "Astoria - Nagy Terem": {
@@ -88,7 +97,7 @@ export const defaultRoomsConfig: RoomsConfig = {
     extras: ["Öltöző és zuhany", "Ingyenes Wi-Fi", "Ivóvíz-adagoló"],
     description:
       "A legnagyobb termünk: tágas tér nagy létszámú csoportos órákhoz, workshopokhoz és próbákhoz, teljes falas tükörrel és erős hangrendszerrel.",
-    lessonTypes: ["privat", "kiscsoportos", "csoportos"],
+    lessonTypes: ["privat", "kiscsoportos", "csoportos", "forgatas"],
     prices: samePrice(1000),
     hours: everyDay(8, 22),
   },
@@ -108,7 +117,7 @@ export const defaultRoomsConfig: RoomsConfig = {
     light: "Szabályozható LED-világítás",
     extras: ["Öltöző", "Ingyenes Wi-Fi"],
     description: "Meghitt, jól felszerelt terem kiscsoportos órákhoz, privát edzésekhez és koreográfia-gyakorláshoz.",
-    lessonTypes: ["privat", "kiscsoportos"],
+    lessonTypes: ["privat", "kiscsoportos", "forgatas"],
     prices: samePrice(2000),
     hours: everyDay(8, 22),
   },

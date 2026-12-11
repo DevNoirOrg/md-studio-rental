@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { CalendarDays, Clock3, MapPin, Wallet } from "lucide-react";
 import { withBase } from "@/lib/base-path";
+import { LESSON_NAMES } from "@/lib/room-config";
 import { endHour, formatBookingHour, type LessonType } from "@/lib/studio-booking";
 
 type DecisionAction = "approve" | "reject" | "approve-all";
@@ -22,6 +23,7 @@ interface RequestSlot {
 }
 interface RequestDetails {
   lessonType: LessonType;
+  coupon?: { code: string; percent: number };
   customer: { name: string; email: string; phone: string; language?: string };
   slots: RequestSlot[];
 }
@@ -31,7 +33,7 @@ const labels: Record<DecisionAction, string> = {
   reject: "Időpont elutasítása",
   "approve-all": "Összes függő időpont jóváhagyása",
 };
-const lessonNames: Record<string, string> = { privat: "Privát óra", kiscsoportos: "Kiscsoportos óra", csoportos: "Csoportos óra" };
+const lessonNames: Record<string, string> = LESSON_NAMES;
 const statusBadge: Record<string, { text: string; cls: string }> = {
   pending: { text: "Jóváhagyásra vár", cls: "bg-amber-100 text-amber-900" },
   approved: { text: "Jóváhagyva", cls: "bg-blue-100 text-blue-900" },
@@ -180,6 +182,11 @@ function BookingDecision() {
               <div className="min-w-0"><dt className="text-gray-500">E-mail</dt><dd className="truncate font-bold">{details.customer.email}</dd></div>
               {details.customer.language === "en" && (
                 <div className="sm:col-span-2"><dt className="text-gray-500">Nyelv</dt><dd className="font-bold text-amber-700">Angol — angolul válaszolj</dd></div>
+              )}
+              {details.coupon && (
+                <div className="sm:col-span-2"><dt className="text-gray-500">Kupon</dt><dd className="font-bold text-[#087c81]">
+                  {details.coupon.code} (−{details.coupon.percent}%){details.coupon.percent === 100 ? " — ingyenes, nincs fizetés" : " — az árak már kedvezményesek"}
+                </dd></div>
               )}
             </dl>
 

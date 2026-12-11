@@ -9,6 +9,8 @@ export const runtime = "nodejs";
 
 interface RequestRow {
   lesson_type: string;
+  coupon_code?: string | null;
+  coupon_percent?: number | null;
   customer: { name?: string; email?: string; phone?: string; language?: string };
   studio_slots: Array<{ id: string; room: string; date: string; hour: number; duration_minutes: number; price: number; status: string }>;
 }
@@ -25,7 +27,7 @@ export async function GET(request: Request) {
   }
   try {
     const rows = await bookingStore<RequestRow[]>(
-      `studio_requests?select=lesson_type,customer,studio_slots(id,room,date,hour,duration_minutes,price,status)&token_hash=eq.${tokenHash(token)}`,
+      `studio_requests?select=lesson_type,coupon_code,coupon_percent,customer,studio_slots(id,room,date,hour,duration_minutes,price,status)&token_hash=eq.${tokenHash(token)}`,
     );
     const row = rows[0];
     if (!row) {
@@ -45,6 +47,7 @@ export async function GET(request: Request) {
       }));
     return NextResponse.json({
       lessonType: row.lesson_type,
+      ...(row.coupon_code ? { coupon: { code: row.coupon_code, percent: row.coupon_percent ?? 0 } } : {}),
       customer: {
         name: row.customer?.name ?? "", email: row.customer?.email ?? "", phone: row.customer?.phone ?? "",
         ...(row.customer?.language === "en" ? { language: "en" } : {}),

@@ -2,11 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { endHour, formatBookingHour, type AdminSlot, type LessonType } from "@/lib/studio-booking";
+import { endHour, formatBookingHour, type AdminSlot } from "@/lib/studio-booking";
 import { withBase } from "@/lib/base-path";
+import { LESSON_NAMES } from "@/lib/room-config";
 import { decideBooking, markRequestPaid, updateOwnOccurrence } from "@/app/admin/panel-actions";
 
-const lessonNames: Record<LessonType, string> = { privat: "Privát óra", kiscsoportos: "Kiscsoportos óra", csoportos: "Csoportos óra" };
+const lessonNames = LESSON_NAMES;
 const currency = new Intl.NumberFormat("hu-HU", { style: "currency", currency: "HUF", maximumFractionDigits: 0 });
 
 interface BookingDetailsProps {
@@ -181,7 +182,7 @@ export default function BookingDetails({ booking, onClose, onDeleted, onStartRes
             <p><strong>Fizetési határidő:</strong> {booking.payment.due ? dateTime(booking.payment.due) : "nincs (a foglalás kezdetéig fizethet)"}</p>
           )}
           {booking.payment.status === "paid" && booking.payment.paidAt && (
-            <p><strong>Fizetve:</strong> {dateTime(booking.payment.paidAt)} · {booking.payment.via === "stripe" ? "online, bankkártyával" : "kézzel jelölve"}</p>
+            <p><strong>Fizetve:</strong> {dateTime(booking.payment.paidAt)} · {booking.payment.via === "stripe" ? "online, bankkártyával" : booking.payment.via === "coupon" ? "ingyenes (100%-os kupon)" : "kézzel jelölve"}</p>
           )}
           {booking.payment.status === "paid" && booking.payment.invoice.status && (
             <p className={booking.payment.invoice.status === "error" ? "text-red-800" : ""}>
@@ -220,6 +221,11 @@ export default function BookingDetails({ booking, onClose, onDeleted, onStartRes
         </dd></div>
         {!booking.own && <div><dt className="text-gray-500">Óratípus</dt><dd className="mt-1 font-bold">{lessonNames[booking.lessonType]}</dd></div>}
         {!booking.own && <div><dt className="text-gray-500">Ár</dt><dd className="mt-1 text-lg font-extrabold text-[#087c81]">{currency.format(booking.price)}</dd></div>}
+        {!booking.own && booking.coupon && (
+          <div><dt className="text-gray-500">Kupon</dt><dd className="mt-1 font-bold">
+            {booking.coupon.code} (−{booking.coupon.percent}%) <span className="font-normal text-gray-500">· az ár már a kedvezményes ár</span>
+          </dd></div>
+        )}
         {booking.status === "approved" && booking.calendar && (
           <div><dt className="text-gray-500">Google Naptár</dt><dd className="mt-1 font-bold">
             {booking.calendar.pending ? (

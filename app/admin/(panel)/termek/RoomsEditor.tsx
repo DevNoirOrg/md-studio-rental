@@ -8,8 +8,8 @@ import {
 } from "@/components/admin/ui";
 import type { EditInfo } from "@/lib/admin-types";
 import {
-  LESSON_TYPES, WEEKDAY_NAMES, missingTranslationCount,
-  type LessonType, type Room, type RoomConfig, type RoomTextField, type RoomTranslation,
+  LESSON_NAMES, LESSON_TYPES, WEEKDAY_NAMES, missingTranslationCount,
+  type Room, type RoomConfig, type RoomTextField, type RoomTranslation,
 } from "@/lib/room-config";
 import { formatBookingHour } from "@/lib/studio-booking";
 
@@ -19,7 +19,7 @@ export interface RoomEntry {
   info: EditInfo;
 }
 
-const lessonNames: Record<LessonType, string> = { privat: "Privát óra", kiscsoportos: "Kiscsoportos óra", csoportos: "Csoportos óra" };
+const lessonNames = LESSON_NAMES;
 const halfHours = Array.from({ length: 49 }, (_, i) => i / 2);
 
 function NumberInput({ id, value, onChange, step = 0.1, suffix }: {

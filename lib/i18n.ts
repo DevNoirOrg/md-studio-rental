@@ -48,6 +48,7 @@ const serverHu = {
   pastSlot: "Az egyik időpont érvénytelen vagy már elmúlt. Válassz másik idősávot.",
   closedDay: "A terem ezen a napon zárva van. Válassz másik napot.",
   openingHours: (open: string, close: string) => `A terem aznap ${open} és ${close} között foglalható.`,
+  invalidCoupon: "A megadott kuponkód nem érvényes.",
 };
 type ServerMessages = typeof serverHu;
 const serverEn: ServerMessages = {
@@ -72,6 +73,7 @@ const serverEn: ServerMessages = {
   pastSlot: "One of the times is invalid or has already passed. Please choose a different time slot.",
   closedDay: "The room is closed on this day. Please choose a different day.",
   openingHours: (open: string, close: string) => `On this day the room can be booked between ${open} and ${close}.`,
+  invalidCoupon: "This coupon code isn't valid.",
 };
 export const serverMessages = (locale: Locale): ServerMessages => (locale === "en" ? serverEn : serverHu);
 
@@ -107,6 +109,7 @@ const hu = {
     privat: { lower: "privát óra" },
     kiscsoportos: { lower: "kiscsoportos óra" },
     csoportos: { lower: "csoportos óra" },
+    forgatas: { lower: "forgatás" },
   },
   rooms: {
     title: "Termeink",
@@ -258,6 +261,17 @@ const hu = {
     summaryAria: "Kiválasztott időpontok",
     summary: (n: number) => `Kiválasztott időpontok (${n})`,
     total: "Összesen",
+    coupon: "Kuponkód (ha van)",
+    couponApply: "Beváltás",
+    couponChecking: "Ellenőrzés…",
+    couponRemove: "Kupon törlése",
+    couponInvalid: "Ez a kuponkód nem érvényes.",
+    couponCheckFailed: "A kupon most nem ellenőrizhető. Próbáld újra.",
+    couponValid: (code: string, percent: number) => `${code}: −${percent}% kedvezmény`,
+    fullPrice: "Teljes ár",
+    discount: (percent: number) => `Kupon (−${percent}%)`,
+    toPay: "Fizetendő",
+    freeNote: "A foglalás ingyenes, fizetni nem kell.",
   },
 };
 
@@ -293,6 +307,7 @@ const en: Dictionary = {
     privat: { lower: "private class" },
     kiscsoportos: { lower: "small group class" },
     csoportos: { lower: "group class" },
+    forgatas: { lower: "filming" },
   },
   rooms: {
     title: "Our rooms",
@@ -444,6 +459,17 @@ const en: Dictionary = {
     summaryAria: "Selected times",
     summary: (n: number) => `Selected times (${n})`,
     total: "Total",
+    coupon: "Coupon code (if you have one)",
+    couponApply: "Apply",
+    couponChecking: "Checking…",
+    couponRemove: "Remove coupon",
+    couponInvalid: "This coupon code isn't valid.",
+    couponCheckFailed: "We couldn't check the coupon right now. Please try again.",
+    couponValid: (code: string, percent: number) => `${code}: ${percent}% off`,
+    fullPrice: "Full price",
+    discount: (percent: number) => `Coupon (−${percent}%)`,
+    toPay: "To pay",
+    freeNote: "This booking is free — no payment needed.",
   },
 };
 
