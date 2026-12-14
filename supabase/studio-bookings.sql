@@ -46,10 +46,45 @@ end $$;
 create table if not exists rental.studio_requests (
   id uuid primary key default gen_random_uuid(),
   customer jsonb not null,
-  lesson_type text not null check (lesson_type in ('privat', 'kiscsoportos', 'csoportos')),
+  lesson_type text not null,
   token_hash text not null unique,
   created_at timestamptz not null default now()
 );
+-- óratípusok (a forgatás 2026 decemberétől)
+alter table rental.studio_requests drop constraint if exists studio_requests_lesson_type_check;
+alter table rental.studio_requests add constraint studio_requests_lesson_type_check
+  check (lesson_type in ('privat', 'kiscsoportos', 'csoportos', 'forgatas'));
+
+-- ---------------------------------------------------------------------
+--  Kuponok (admin → Kuponok): %-os kedvezmény a foglalás árából.
+--  Egy kód többször (több foglalásnál) is felhasználható; a kód kis- és nagybetűtől
+--  függetlenül, nagybetűsen tárolva. A foglalás (studio_requests) eltárolja a kupont
+--  (coupon_id) és a foglaláskori kódot / százalékot; az idősávok ára már a kedvezményes ár.
+--  Felhasznált kupon nem törölhető (on delete restrict), csak kikapcsolható.
+-- ---------------------------------------------------------------------
+create table if not exists rental.coupons (
+  id         uuid primary key default gen_random_uuid(),
+  code       text not null unique check (code ~ '^[A-Z0-9_-]{3,32}$'),
+  percent    integer not null check (percent between 1 and 100),
+  active     boolean not null default true,
+  note       text not null default '' check (char_length(note) <= 200),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz,
+  updated_by text
+);
+alter table rental.coupons enable row level security;
+revoke all on rental.coupons from anon, authenticated;
+grant all on rental.coupons to service_role;
+insert into rental.coupons (code, percent, note) values
+  ('TANAR100', 100, 'Tánctanároknak, gyakorlásra'),
+  ('TANAR50', 50, 'Tánctanároknak, gyakorlásra')
+on conflict (code) do nothing;
+
+alter table rental.studio_requests add column if not exists coupon_id uuid references rental.coupons(id) on delete restrict;
+alter table rental.studio_requests add column if not exists coupon_code text;
+alter table rental.studio_requests add column if not exists coupon_percent integer;
+create index if not exists studio_requests_coupon on rental.studio_requests(coupon_id) where coupon_id is not null;
+
 
 create table if not exists rental.studio_slots (
   id uuid primary key default gen_random_uuid(),
@@ -123,14 +158,19 @@ create trigger studio_slot_units_sync after insert or update of room, date, hour
 revoke all on function rental.sync_studio_slot_units() from public, anon, authenticated;
 grant execute on function rental.sync_studio_slot_units() to service_role;
 
-create or replace function rental.create_studio_request(p_customer jsonb, p_lesson_type text, p_token_hash text, p_slots jsonb)
+-- p_coupon: a felhasznált kupon ({id, code, percent}) vagy null; az idősávok ára már a kedvezményes ár.
+drop function if exists rental.create_studio_request(jsonb, text, text, jsonb);
+create or replace function rental.create_studio_request(
+  p_customer jsonb, p_lesson_type text, p_token_hash text, p_slots jsonb, p_coupon jsonb default null
+)
 returns jsonb language plpgsql security invoker set search_path = rental as $$
 declare
   v_request_id uuid;
   result jsonb;
 begin
-  insert into studio_requests(customer, lesson_type, token_hash)
-    values (p_customer, p_lesson_type, p_token_hash) returning id into v_request_id;
+  insert into studio_requests(customer, lesson_type, token_hash, coupon_id, coupon_code, coupon_percent)
+    values (p_customer, p_lesson_type, p_token_hash, (p_coupon->>'id')::uuid, p_coupon->>'code', (p_coupon->>'percent')::integer)
+    returning id into v_request_id;
   insert into studio_slots(request_id, room, date, hour, duration_minutes, price)
     select v_request_id, item->>'room', (item->>'date')::date,
       (item->>'hour')::numeric, coalesce((item->>'durationMinutes')::integer, 60),
@@ -172,25 +212,26 @@ begin
 end;
 $$;
 
-revoke all on function rental.create_studio_request(jsonb, text, text, jsonb) from public, anon, authenticated;
+revoke all on function rental.create_studio_request(jsonb, text, text, jsonb, jsonb) from public, anon, authenticated;
 revoke all on function rental.decide_studio_request(text, text, uuid) from public, anon, authenticated;
-grant execute on function rental.create_studio_request(jsonb, text, text, jsonb) to service_role;
+grant execute on function rental.create_studio_request(jsonb, text, text, jsonb, jsonb) to service_role;
 grant execute on function rental.decide_studio_request(text, text, uuid) to service_role;
 
+drop function if exists rental.create_admin_studio_request(jsonb, text, text, jsonb);
 create or replace function rental.create_admin_studio_request(
-  p_customer jsonb, p_lesson_type text, p_token_hash text, p_slots jsonb
+  p_customer jsonb, p_lesson_type text, p_token_hash text, p_slots jsonb, p_coupon jsonb default null
 )
 returns jsonb language plpgsql security invoker set search_path = rental as $$
 declare
   result jsonb;
 begin
-  result := create_studio_request(p_customer, p_lesson_type, p_token_hash, p_slots);
+  result := create_studio_request(p_customer, p_lesson_type, p_token_hash, p_slots, p_coupon);
   perform decide_studio_request(p_token_hash, 'approve-all', null);
   return jsonb_build_object('id', result->'id');
 end;
 $$;
-revoke all on function rental.create_admin_studio_request(jsonb, text, text, jsonb) from public, anon, authenticated;
-grant execute on function rental.create_admin_studio_request(jsonb, text, text, jsonb) to service_role;
+revoke all on function rental.create_admin_studio_request(jsonb, text, text, jsonb, jsonb) from public, anon, authenticated;
+grant execute on function rental.create_admin_studio_request(jsonb, text, text, jsonb, jsonb) to service_role;
 
 -- ---------------------------------------------------------------------
 --  Google Naptár szinkron (egyirányú: a foglalási rendszer → a termek Google Naptárai)
@@ -279,6 +320,14 @@ insert into rental.rooms (id, sort) values
   ('Opera - Nagy Terem', 3),
   ('Opera - Közepes Terem', 4)
 on conflict (id) do nothing;
+-- Forgatás (2026. december): az Astoria termekben bekapcsolva, 20 000 Ft / óra. Csak ott ír,
+-- ahol a teremnek már van mentett óratípus-listája / ár-listája (különben az alapérték érvényes,
+-- ami ugyanez); ha a forgatás már szerepel, nem nyúl hozzá.
+update rental.rooms set data = jsonb_set(data, '{lessonTypes}', (data->'lessonTypes') || '["forgatas"]'::jsonb)
+  where id in ('Astoria - Nagy Terem', 'Astoria - Kis Terem')
+    and jsonb_typeof(data->'lessonTypes') = 'array' and not (data->'lessonTypes') ? 'forgatas';
+update rental.rooms set data = jsonb_set(data, '{prices,forgatas}', '20000'::jsonb)
+  where jsonb_typeof(data->'prices') = 'object' and not (data->'prices') ? 'forgatas';
 
 -- ---------------------------------------------------------------------
 --  Szövegek (admin → Szövegek): a foglalóoldal óratípus-kártyái és
@@ -294,6 +343,164 @@ alter table rental.settings enable row level security;
 revoke all on rental.settings from anon, authenticated;
 grant all on rental.settings to service_role;
 
+-- ---------------------------------------------------------------------
+--  Online fizetés (Stripe) és számlázás (Billingo) — egy igényhez egy fizetés
+--  (az igény jóváhagyott időpontjai). Lásd lib/payment-flow.ts.
+--    decision_notified_at — az ügyfél megkapta a döntésről szóló e-mailt
+--    payment_status       — awaiting (fizetésre vár) / paid (fizetve) / expired (lejárt)
+--    payment_due          — fizetési határidő (null = nincs határidő)
+--    paid_via             — stripe / manual (az adminban kézzel fizetettnek jelölve)
+--    invoice_*            — a Billingo számla állapota
+--  Az idősáv új állapota: expired (a fizetési határidő lejárt, az időpont felszabadult).
+-- ---------------------------------------------------------------------
+alter table rental.studio_requests add column if not exists decision_notified_at timestamptz;
+alter table rental.studio_requests add column if not exists payment_status text;
+alter table rental.studio_requests add column if not exists payment_due timestamptz;
+alter table rental.studio_requests add column if not exists payment_reminded_at timestamptz;
+alter table rental.studio_requests add column if not exists stripe_session_id text;
+alter table rental.studio_requests add column if not exists stripe_session_expires_at timestamptz;
+alter table rental.studio_requests add column if not exists stripe_payment_intent text;
+alter table rental.studio_requests add column if not exists paid_at timestamptz;
+alter table rental.studio_requests add column if not exists paid_via text;
+alter table rental.studio_requests add column if not exists paid_amount integer;
+alter table rental.studio_requests add column if not exists billing jsonb;
+alter table rental.studio_requests add column if not exists invoice_status text;
+alter table rental.studio_requests add column if not exists invoice_id text;
+alter table rental.studio_requests add column if not exists invoice_number text;
+alter table rental.studio_requests add column if not exists invoice_error text;
+alter table rental.studio_requests add column if not exists invoice_attempts integer not null default 0;
+alter table rental.studio_requests add column if not exists invoice_claimed_at timestamptz;
+alter table rental.studio_requests add column if not exists access_sent_at timestamptz;
+alter table rental.studio_requests add column if not exists studio_paid_notified_at timestamptz;
+
+alter table rental.studio_requests drop constraint if exists studio_requests_payment_status_check;
+alter table rental.studio_requests add constraint studio_requests_payment_status_check
+  check (payment_status is null or payment_status in ('awaiting', 'paid', 'expired'));
+alter table rental.studio_requests drop constraint if exists studio_requests_paid_via_check;
+alter table rental.studio_requests add constraint studio_requests_paid_via_check
+  check (paid_via is null or paid_via in ('stripe', 'manual', 'coupon'));
+alter table rental.studio_requests drop constraint if exists studio_requests_invoice_status_check;
+alter table rental.studio_requests add constraint studio_requests_invoice_status_check
+  check (invoice_status is null or invoice_status in ('pending', 'issued', 'error', 'skipped'));
+create index if not exists studio_requests_payment_open
+  on rental.studio_requests(payment_status) where payment_status = 'awaiting';
+
+-- az idősáv lehetséges állapotai (+ expired)
+alter table rental.studio_slots drop constraint if exists studio_slots_status_check;
+alter table rental.studio_slots add constraint studio_slots_status_check
+  check (status in ('pending', 'approved', 'rejected', 'expired'));
+
+-- ---------------------------------------------------------------------
+--  Termenkénti Google Naptárak + időpont előtti emlékeztetők (bejutási infók)
+--    studio_slots.gcal_calendar_id   — melyik naptárba írtuk az eseményt (áthelyezéshez / törléshez)
+--    gcal_deletions.calendar_id      — a törlendő esemény naptára
+--    studio_requests.access_reminders_enabled — kap-e az ügyfél időpont előtti emlékeztetőt
+--    studio_requests.payment_overdue_notified_at — kiment-e a „még nem rendezted” e-mail
+--    rental.access_reminders         — foglalási naponként: kiment-e az emlékeztető (és benne a bejutási infó)
+-- ---------------------------------------------------------------------
+alter table rental.studio_slots add column if not exists gcal_calendar_id text;
+alter table rental.gcal_deletions add column if not exists calendar_id text;
+alter table rental.studio_requests add column if not exists access_reminders_enabled boolean not null default false;
+alter table rental.studio_requests add column if not exists payment_overdue_notified_at timestamptz;
+
+create or replace function rental.gcal_queue_deletion()
+returns trigger language plpgsql security invoker set search_path = rental as $$
+begin
+  if old.status = 'approved' or old.gcal_synced_at is not null then
+    insert into gcal_deletions(slot_id, room, calendar_id) values (old.id, old.room, old.gcal_calendar_id)
+      on conflict (slot_id) do nothing;
+  end if;
+  return old;
+end;
+$$;
+revoke all on function rental.gcal_queue_deletion() from public, anon, authenticated;
+
+create table if not exists rental.access_reminders (
+  request_id  uuid not null references rental.studio_requests(id) on delete cascade,
+  day         date not null,
+  with_access boolean not null default false,
+  sent_at     timestamptz not null default now(),
+  primary key (request_id, day)
+);
+alter table rental.access_reminders enable row level security;
+revoke all on rental.access_reminders from anon, authenticated;
+grant all on rental.access_reminders to service_role;
+
+-- az online fizetős foglalások (fizetésre vár / fizetve) mostantól emlékeztetőt kapnak az időpont előtt
+update rental.studio_requests set access_reminders_enabled = true
+  where access_reminders_enabled = false and payment_status in ('awaiting', 'paid') and paid_via is distinct from 'manual';
+
+-- ---------------------------------------------------------------------
+--  Saját órák (a stúdió saját, ismétlődő foglalásai — pl. félévre a táncórák)
+--    rental.own_series — a sorozat: terem, napok (0 = hétfő … 6 = vasárnap), idősáv, időszak, szünetek
+--    Az alkalmak sima, jóváhagyott studio_slots sorok egy saját igény (studio_requests) alatt
+--    (customer.own = true, ár 0), így ugyanúgy foglalják a termet, a foglalóoldalon „foglalt”-ként
+--    látszanak, és bekerülnek a terem Google naptárába. Egy alkalom törlése = felszabadítás.
+-- ---------------------------------------------------------------------
+create table if not exists rental.own_series (
+  id               uuid primary key default gen_random_uuid(),
+  request_id       uuid not null unique references rental.studio_requests(id) on delete cascade,
+  name             text not null check (char_length(name) between 1 and 80),
+  room             text not null,
+  weekdays         smallint[] not null,
+  hour             numeric(3,1) not null,
+  duration_minutes integer not null,
+  start_date       date not null,
+  end_date         date not null,
+  excluded         jsonb not null default '[]'::jsonb,
+  skipped          jsonb not null default '[]'::jsonb,
+  created_by       text,
+  created_at       timestamptz not null default now()
+);
+alter table rental.own_series enable row level security;
+revoke all on rental.own_series from anon, authenticated;
+grant all on rental.own_series to service_role;
+
+-- a saját órák ára 0 (eddig legalább 1 Ft kellett)
+alter table rental.studio_slots drop constraint if exists studio_slots_price_check;
+alter table rental.studio_slots add constraint studio_slots_price_check check (price >= 0);
+
+-- Sorozat létrehozása: a foglalt (ütköző) alkalmakat kihagyja, és visszaadja a dátumukat.
+create or replace function rental.create_own_series(
+  p_name text, p_room text, p_weekdays smallint[], p_hour numeric, p_duration integer,
+  p_start date, p_end date, p_excluded jsonb, p_created_by text
+)
+returns jsonb language plpgsql security invoker set search_path = rental as $$
+declare
+  v_request uuid;
+  v_series uuid;
+  v_day date;
+  v_created integer := 0;
+  v_skipped jsonb := '[]'::jsonb;
+begin
+  if p_end < p_start or p_end - p_start > 366 then raise exception 'Invalid period'; end if;
+  insert into studio_requests(customer, lesson_type, token_hash)
+    values (jsonb_build_object('name', p_name, 'email', '', 'phone', '', 'own', true), 'csoportos', 'own-' || gen_random_uuid()::text)
+    returning id into v_request;
+  for v_day in select generate_series(p_start, p_end, interval '1 day')::date loop
+    continue when not ((extract(isodow from v_day)::int - 1) = any(p_weekdays));
+    continue when exists (
+      select 1 from jsonb_array_elements(coalesce(p_excluded, '[]'::jsonb)) as e
+      where v_day between (e->>'from')::date and (e->>'to')::date
+    );
+    begin
+      insert into studio_slots(request_id, room, date, hour, duration_minutes, price, status, decided_at)
+        values (v_request, p_room, v_day, p_hour, p_duration, 0, 'approved', now());
+      v_created := v_created + 1;
+    exception when unique_violation then
+      v_skipped := v_skipped || to_jsonb(v_day::text);
+    end;
+  end loop;
+  insert into own_series(request_id, name, room, weekdays, hour, duration_minutes, start_date, end_date, excluded, skipped, created_by)
+    values (v_request, p_name, p_room, p_weekdays, p_hour, p_duration, p_start, p_end, coalesce(p_excluded, '[]'::jsonb), v_skipped, p_created_by)
+    returning id into v_series;
+  update studio_requests set customer = customer || jsonb_build_object('seriesId', v_series) where id = v_request;
+  return jsonb_build_object('id', v_series, 'created', v_created, 'skipped', v_skipped);
+end;
+$$;
+revoke all on function rental.create_own_series(text, text, smallint[], numeric, integer, date, date, jsonb, text) from public, anon, authenticated;
+grant execute on function rental.create_own_series(text, text, smallint[], numeric, integer, date, date, jsonb, text) to service_role;
+
 -- Képek tárhelye (Supabase Storage, nyilvános olvasás; feltölteni csak az admin
 -- szerveroldalon kért, egyszer használatos linkkel lehet).
 do $$
@@ -308,5 +515,8 @@ begin
           allowed_mime_types = excluded.allowed_mime_types;
   end if;
 end $$;
+
+-- a Data API (PostgREST) frissítse a függvénylistát (új paraméter: p_coupon)
+notify pgrst, 'reload schema';
 
 commit;

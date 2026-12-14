@@ -15,7 +15,7 @@ import { openingFor, roomAllows, roomLabel, type RoomsConfig } from "@/lib/room-
 type CalendarView = "day" | "week" | "month";
 
 /** Rövid létszám-jelölés az időpontkártyán (kevesebb helyet foglal, mint az óratípus neve). */
-const headcountLabel: Record<LessonType, string> = { privat: "1–3", kiscsoportos: "4+", csoportos: "18+" };
+const headcountLabel: Record<LessonType, string> = { privat: "1–3", kiscsoportos: "4+", csoportos: "18+", forgatas: "Forgatás" };
 
 function dateKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -27,8 +27,10 @@ function addDays(date: Date, days: number) {
   return result;
 }
 
-export default function AdminCalendar({ config, initialDate, initialRoom }: {
+export default function AdminCalendar({ config, initialDate, initialRoom, paymentsEnabled = false }: {
   config: RoomsConfig;
+  /** Online fizetés bekapcsolva (admin → Fizetés és e-mailek) — az új foglalásnál küldhető fizetési link. */
+  paymentsEnabled?: boolean;
   /** A Google Naptár eseményéből nyitott link: ?datum=YYYY-MM-DD&terem=<index> */
   initialDate?: string;
   initialRoom?: Room;
@@ -252,7 +254,10 @@ export default function AdminCalendar({ config, initialDate, initialRoom }: {
         <span className="rounded bg-gray-200 px-2 py-1 text-gray-700">Elmúlt időpont</span>
         <span className="md-closed-slot rounded px-2 py-1 text-gray-700">Zárva</span>
         <span className="rounded bg-amber-100 px-2 py-1 text-amber-900">Jóváhagyásra vár</span>
-        <span className="rounded bg-blue-100 px-2 py-1 text-blue-900">Foglalás alatt</span>
+        <span className="rounded bg-red-100 px-2 py-1 text-red-900">Jóváhagyva – nincs fizetve</span>
+        <span className="rounded bg-emerald-100 px-2 py-1 text-emerald-900">Fizetve</span>
+        <span className="rounded bg-blue-100 px-2 py-1 text-blue-900">Foglalás alatt (online fizetés nélkül)</span>
+        <span className="rounded bg-slate-200 px-2 py-1 text-slate-800">Saját óra</span>
       </div>
       <div className="mb-5 min-h-5" aria-live="polite">
       {error ? (
@@ -275,11 +280,15 @@ export default function AdminCalendar({ config, initialDate, initialRoom }: {
               const key = dateKey(day);
               const bookings = ready ? slots.filter((slot) => slot.room === room && slot.date === key) : [];
               const pending = bookings.filter((slot) => slot.status === "pending").length;
-              const approved = bookings.filter((slot) => slot.status === "approved").length;
+              const own = bookings.filter((slot) => slot.status === "approved" && slot.own).length;
+              const approvedList = bookings.filter((slot) => slot.status === "approved" && !slot.own);
+              const unpaid = approvedList.filter((slot) => slot.paymentStatus === "awaiting").length;
+              const paid = approvedList.filter((slot) => slot.paymentStatus === "paid").length;
+              const approved = approvedList.length - unpaid - paid;
               const inMonth = day.getMonth() === selectedDate.getMonth();
               return (
                 <button key={key} type="button"
-                  aria-label={`${key}, ${pending} jóváhagyásra vár, ${approved} foglalás alatt; napi nézet megnyitása`}
+                  aria-label={`${key}, ${pending} jóváhagyásra vár, ${unpaid} nincs fizetve, ${paid} fizetve, ${approved} foglalás alatt, ${own} saját óra; napi nézet megnyitása`}
                   onClick={() => { changeDate(key); changeView("day"); }}
                   className={`flex min-h-20 flex-col items-center justify-center gap-1 rounded-xl border p-1 text-sm focus-visible:ring-2 focus-visible:ring-[#40CFD5] ${
                     !inMonth ? "border-gray-100 bg-gray-50 text-gray-400" :
@@ -289,7 +298,10 @@ export default function AdminCalendar({ config, initialDate, initialRoom }: {
                   {ready ? (
                     <span className="flex flex-wrap justify-center gap-1 text-[10px]">
                       {pending > 0 && <span className="rounded bg-amber-100 px-1 text-amber-900">{pending} vár</span>}
+                      {unpaid > 0 && <span className="rounded bg-red-100 px-1 text-red-900">{unpaid} nincs fiz.</span>}
+                      {paid > 0 && <span className="rounded bg-emerald-100 px-1 text-emerald-900">{paid} fizetve</span>}
                       {approved > 0 && <span className="rounded bg-blue-100 px-1 text-blue-900">{approved} alatt</span>}
+                      {own > 0 && <span className="rounded bg-slate-200 px-1 text-slate-800">{own} saját</span>}
                     </span>
                   ) : <span aria-hidden="true" className="text-xs">…</span>}
                 </button>
@@ -311,7 +323,7 @@ export default function AdminCalendar({ config, initialDate, initialRoom }: {
                   storedSlots={ready ? slots : []}
                   availabilityReady={ready} now={now}
                   onSelect={selectSlot} onResize={resizeSlot} onRemove={removeSlot} removeOnClick
-                  bookingLabel={(slot) => `${slot.customer.name}${slot.customer.language === "en" ? " (EN)" : ""} · ${headcountLabel[slot.lessonType] ?? ""}`}
+                  bookingLabel={(slot) => slot.own ? slot.customer.name : `${slot.customer.name}${slot.customer.language === "en" ? " (EN)" : ""} · ${headcountLabel[slot.lessonType] ?? ""}${slot.coupon ? ` · ${slot.coupon.code}` : ""}`}
                   onBookingClick={(slot, trigger) => {
                     bookingTrigger.current = trigger;
                     setDeleted(false);
@@ -348,6 +360,7 @@ export default function AdminCalendar({ config, initialDate, initialRoom }: {
       )}
       {!rescheduling && selectedSlots.length > 0 && (
         <AdminBookingForm config={config} slots={selectedSlots} lessonType={lessonType} ready={ready} onRemove={removeSlot}
+          paymentsEnabled={paymentsEnabled}
           onLessonTypeChange={(type) => {
             setLessonType(type);
             setSaved(false);
@@ -361,6 +374,7 @@ export default function AdminCalendar({ config, initialDate, initialRoom }: {
       )}
       {ready && selectedBooking && (
         <BookingDetails key={selectedBooking.id} booking={selectedBooking} onClose={closeDetails}
+          onUpdated={() => setRetry((value) => value + 1)}
           onStartReschedule={(booking) => {
             setSelectedId(null);
             setRescheduling(booking);

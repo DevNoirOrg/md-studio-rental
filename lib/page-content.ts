@@ -1,9 +1,9 @@
-import type { LessonType } from "./room-config.ts";
+import { LESSON_TYPES, type LessonType } from "./room-config.ts";
 import type { Locale } from "./i18n.ts";
 
 /*
   A foglalóoldal adminban szerkeszthető szövegei (admin → Szövegek), magyarul és angolul:
-    - az 1. lépés címe, alcíme és a három óratípus kártyája,
+    - az 1. lépés címe, alcíme és a négy óratípus kártyája,
     - a naptár alatti tájékoztató (bevezető, jóváhagyás, bérleti díjak, lemondás).
   A rental.settings tábla 'page' sorában van: { hu: PageContent, en: PageContent }.
   Ami nincs elmentve, az az alábbi alapérték; az angolban üresen hagyott szöveg
@@ -45,16 +45,17 @@ export interface PageContentSettings {
 }
 
 export const PAGE_CONTENT_KEY = "page";
-const LESSON_IDS: LessonType[] = ["privat", "kiscsoportos", "csoportos"];
+const LESSON_IDS: readonly LessonType[] = LESSON_TYPES;
 
 export const defaultPageContent: PageContentSettings = {
   hu: {
     lessonTitle: "Milyen órát tartanál?",
-    lessonLead: "Válassz egyet a három óratípus közül.",
+    lessonLead: "Válassz egyet a négy óratípus közül.",
     lessons: {
       privat: { title: "Privát óra", capacity: "3 fő", description: "Egyéni óra vagy személyre szabott gyakorlás." },
       kiscsoportos: { title: "Kiscsoportos óra", capacity: "18 fő", description: "Közös tánc kisebb létszámú csoporttal." },
       csoportos: { title: "Csoportos óra", capacity: "36 fő", description: "Táncóra nagyobb csoport számára." },
+      forgatas: { title: "Forgatás", capacity: "", description: "Terembérlés forgatásra lámpákkal, softboxszal, dimmerrel és állvánnyal." },
     },
     intro: [
       "A termeket kiadjuk táncoktatásra, jógaoktatásra és workshopokra, melyek fotózásra és forgatásra alkalmas alap fény- és hangstúdió-eszközökkel vannak ellátva.",
@@ -95,11 +96,12 @@ export const defaultPageContent: PageContentSettings = {
   },
   en: {
     lessonTitle: "What kind of class will you hold?",
-    lessonLead: "Choose one of the three class types.",
+    lessonLead: "Choose one of the four booking types.",
     lessons: {
       privat: { title: "Private class", capacity: "3 people", description: "One-to-one class or personalised practice." },
       kiscsoportos: { title: "Small group class", capacity: "18 people", description: "Dancing together in a smaller group." },
       csoportos: { title: "Group class", capacity: "36 people", description: "A dance class for a larger group." },
+      forgatas: { title: "Filming", capacity: "", description: "Room rental for filming, with lights, softbox, dimmer and stands." },
     },
     intro: [
       "Our rooms can be rented for dance classes, yoga classes and workshops, and they come with basic lighting and sound equipment suitable for photo and video shoots.",

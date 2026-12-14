@@ -48,6 +48,7 @@ const serverHu = {
   pastSlot: "Az egyik időpont érvénytelen vagy már elmúlt. Válassz másik idősávot.",
   closedDay: "A terem ezen a napon zárva van. Válassz másik napot.",
   openingHours: (open: string, close: string) => `A terem aznap ${open} és ${close} között foglalható.`,
+  invalidCoupon: "A megadott kuponkód nem érvényes.",
 };
 type ServerMessages = typeof serverHu;
 const serverEn: ServerMessages = {
@@ -72,6 +73,7 @@ const serverEn: ServerMessages = {
   pastSlot: "One of the times is invalid or has already passed. Please choose a different time slot.",
   closedDay: "The room is closed on this day. Please choose a different day.",
   openingHours: (open: string, close: string) => `On this day the room can be booked between ${open} and ${close}.`,
+  invalidCoupon: "This coupon code isn't valid.",
 };
 export const serverMessages = (locale: Locale): ServerMessages => (locale === "en" ? serverEn : serverHu);
 
@@ -107,6 +109,7 @@ const hu = {
     privat: { lower: "privát óra" },
     kiscsoportos: { lower: "kiscsoportos óra" },
     csoportos: { lower: "csoportos óra" },
+    forgatas: { lower: "forgatás" },
   },
   rooms: {
     title: "Termeink",
@@ -205,6 +208,8 @@ const hu = {
     notSelectable: "nem választható",
     closed: "zárva",
     pending: "jóváhagyásra vár",
+    awaitingPayment: "nincs fizetve",
+    paid: "fizetve",
     approved: "foglalás alatt",
     booked: "foglalt",
     newTime: "Új időpont",
@@ -233,13 +238,13 @@ const hu = {
   dialog: {
     closeAria: "Foglalási ablak bezárása",
     thanks: "Köszönjük!",
-    sent: "A foglalási igényről szóló e-mailt elküldtük a stúdiónak. A foglalási igény még nem jelent végleges foglalást.",
-    validOnly: "A foglalásod kizárólag a stúdió e-mailes vagy telefonos megerősítése után válik érvényessé és véglegessé.",
+    sent: "A foglalási igényedet elküldtük a stúdiónak, és e-mailben visszaigazoltuk. A foglalási igény még nem jelent végleges foglalást.",
+    validOnly: "Jóváhagyás után e-mailben küldjük a további teendőket és a fizetési linket; a foglalás a fizetéssel válik véglegessé.",
     savedPending: "Az időpontokat jóváhagyásra váró igényként mentettük. A stúdió döntése után a naptár foglaltsága automatikusan frissül.",
     close: "Bezárás",
     kicker: "Stúdió bérlés",
     title: "Foglalási adatok",
-    lead: "Add meg az elérhetőségeidet a kiválasztott idősávokhoz. A foglalásod csak a stúdió e-mailes vagy telefonos megerősítése után válik véglegessé.",
+    lead: "Add meg az elérhetőségeidet a kiválasztott idősávokhoz. Jóváhagyás után e-mailben küldjük a fizetési linket; a foglalás a fizetéssel válik véglegessé.",
     name: "Név",
     email: "E-mail cím",
     phone: "Telefonszám",
@@ -256,6 +261,17 @@ const hu = {
     summaryAria: "Kiválasztott időpontok",
     summary: (n: number) => `Kiválasztott időpontok (${n})`,
     total: "Összesen",
+    coupon: "Kuponkód (ha van)",
+    couponApply: "Beváltás",
+    couponChecking: "Ellenőrzés…",
+    couponRemove: "Kupon törlése",
+    couponInvalid: "Ez a kuponkód nem érvényes.",
+    couponCheckFailed: "A kupon most nem ellenőrizhető. Próbáld újra.",
+    couponValid: (code: string, percent: number) => `${code}: −${percent}% kedvezmény`,
+    fullPrice: "Teljes ár",
+    discount: (percent: number) => `Kupon (−${percent}%)`,
+    toPay: "Fizetendő",
+    freeNote: "A foglalás ingyenes, fizetni nem kell.",
   },
 };
 
@@ -291,6 +307,7 @@ const en: Dictionary = {
     privat: { lower: "private class" },
     kiscsoportos: { lower: "small group class" },
     csoportos: { lower: "group class" },
+    forgatas: { lower: "filming" },
   },
   rooms: {
     title: "Our rooms",
@@ -389,6 +406,8 @@ const en: Dictionary = {
     notSelectable: "not available",
     closed: "closed",
     pending: "awaiting approval",
+    awaitingPayment: "not paid",
+    paid: "paid",
     approved: "booked",
     booked: "booked",
     newTime: "New time",
@@ -417,13 +436,13 @@ const en: Dictionary = {
   dialog: {
     closeAria: "Close booking window",
     thanks: "Thank you!",
-    sent: "We've emailed your booking request to the studio. A booking request is not a confirmed booking yet.",
-    validOnly: "Your booking only becomes valid and final once the studio confirms it by email or phone.",
+    sent: "We've sent your booking request to the studio and confirmed it by email. A booking request is not a confirmed booking yet.",
+    validOnly: "Once approved, we'll email you the next steps and a payment link; your booking becomes final once payment has been made.",
     savedPending: "We've saved the times as a request awaiting approval. Once the studio decides, the calendar availability updates automatically.",
     close: "Close",
     kicker: "Studio rental",
     title: "Booking details",
-    lead: "Enter your contact details for the selected time slots. Your booking only becomes final once the studio confirms it by email or phone.",
+    lead: "Enter your contact details for the selected time slots. Once approved, we'll email you a payment link; your booking becomes final once payment has been made.",
     name: "Name",
     email: "Email address",
     phone: "Phone number",
@@ -440,6 +459,17 @@ const en: Dictionary = {
     summaryAria: "Selected times",
     summary: (n: number) => `Selected times (${n})`,
     total: "Total",
+    coupon: "Coupon code (if you have one)",
+    couponApply: "Apply",
+    couponChecking: "Checking…",
+    couponRemove: "Remove coupon",
+    couponInvalid: "This coupon code isn't valid.",
+    couponCheckFailed: "We couldn't check the coupon right now. Please try again.",
+    couponValid: (code: string, percent: number) => `${code}: ${percent}% off`,
+    fullPrice: "Full price",
+    discount: (percent: number) => `Coupon (−${percent}%)`,
+    toPay: "To pay",
+    freeNote: "This booking is free — no payment needed.",
   },
 };
 

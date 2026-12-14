@@ -8,7 +8,7 @@ import { bookingStore } from "@/lib/booking-store";
 import type { ActionResult } from "@/lib/admin-types";
 import { supabaseServiceClient } from "@/lib/admin-auth";
 import {
-  LESSON_TYPES, MEDIA_BUCKET, ROOM_IDS, isValidDay, openingFor, roomsConfigFromRows,
+  LESSON_NAMES, LESSON_TYPES, MEDIA_BUCKET, ROOM_IDS, isValidDay, openingFor, roomsConfigFromRows,
   type LessonType, type RoomConfig,
 } from "@/lib/room-config";
 import { ROOMS_TAG } from "@/lib/rooms-store";
@@ -16,6 +16,12 @@ import { PAGE_CONTENT_KEY } from "@/lib/page-content";
 import { PAGE_CONTENT_TAG } from "@/lib/page-content-store";
 import { endHour, formatBookingHour } from "@/lib/studio-booking";
 import { syncCalendar } from "@/lib/google-calendar";
+import { PAYMENT_SETTINGS_KEY, VAT_OPTIONS } from "@/lib/payment-settings";
+import { billingoConfigured, listBillingoOptions, type BillingoOption } from "@/lib/billingo";
+import { markPaidManually, notifyDecisionIfComplete, runInBackground } from "@/lib/payment-flow";
+import { scheduleCalendarSync } from "@/lib/calendar-schedule";
+import { OWN_NAME_MAX, ownSeriesError, ownTimeError } from "@/lib/own-lessons";
+import { COUPON_CODE_PATTERN, normalizeCouponCode } from "@/lib/coupons";
 
 /*
   Az admin felület (Termek, Adminok) írási műveletei. Mindegyik:
@@ -50,7 +56,7 @@ const price = (label: string) =>
 const imagePath = z.string().regex(/^(\/[\w./-]+|images\/[\w./-]+)$/, "Érvénytelen képfájl.").max(300);
 const halfHour = z.number().min(0).max(24).refine((h) => Number.isInteger(h * 2), "Csak egész vagy fél óra adható meg.");
 
-const lessonNames: Record<LessonType, string> = { privat: "Privát óra", kiscsoportos: "Kiscsoportos óra", csoportos: "Csoportos óra" };
+const lessonNames = LESSON_NAMES;
 const dayNames = ["hétfő", "kedd", "szerda", "csütörtök", "péntek", "szombat", "vasárnap"];
 
 const roomSchema = z.object({
@@ -69,11 +75,12 @@ const roomSchema = z.object({
   light: text(300, "Világítás"),
   extras: z.array(required(80, "Extra")).max(20),
   description: text(2000, "Leírás"),
-  lessonTypes: z.array(z.enum(LESSON_TYPES)).max(3),
+  lessonTypes: z.array(z.enum(LESSON_TYPES)).max(LESSON_TYPES.length),
   prices: z.object({
     privat: price(`${lessonNames.privat} óradíja`),
     kiscsoportos: price(`${lessonNames.kiscsoportos} óradíja`),
     csoportos: price(`${lessonNames.csoportos} óradíja`),
+    forgatas: price(`${lessonNames.forgatas} óradíja`),
   }),
   hours: z.array(z.object({ closed: z.boolean(), open: halfHour, close: halfHour })).length(7),
   // angol szövegek (üres = az angol oldalon magyarul jelenik meg)
@@ -172,7 +179,7 @@ const paragraphs = (label: string) => z.array(text(2000, label)).max(20);
 const pageContentSchema = z.object({
   lessonTitle: text(200, "1. lépés címe"),
   lessonLead: text(300, "1. lépés alcíme"),
-  lessons: z.object({ privat: lessonTextSchema, kiscsoportos: lessonTextSchema, csoportos: lessonTextSchema }),
+  lessons: z.object({ privat: lessonTextSchema, kiscsoportos: lessonTextSchema, csoportos: lessonTextSchema, forgatas: lessonTextSchema }),
   intro: paragraphs("Bevezető bekezdés"),
   approvalTitle: text(200, "Jóváhagyás címe"),
   approval: paragraphs("Jóváhagyás bekezdés"),
@@ -197,6 +204,97 @@ export async function savePageContent(input: unknown): Promise<ActionResult> {
       body: { key: PAGE_CONTENT_KEY, data, updated_at: new Date().toISOString(), updated_by: email },
     });
     updateTag(PAGE_CONTENT_TAG);
+  });
+}
+
+// ---------------------------------------------------------------------
+//  Fizetés és e-mailek (Stripe, Billingo, bejutási infók)
+// ---------------------------------------------------------------------
+const bilingual = (max: number, label: string) => z.object({ hu: text(max, label), en: text(max, `${label} (angol)`) });
+const monthlyCodes = (studio: string) => z.array(z.object({
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, `Havi kód (${studio}): válassz hónapot.`),
+  code: z.string().trim().min(1, `Havi kód (${studio}): a kód nem lehet üres.`).max(200, `Havi kód (${studio}): túl hosszú.`),
+})).max(60).refine((list) => new Set(list.map((c) => c.month)).size === list.length, `Havi kód (${studio}): egy hónap csak egyszer szerepelhet.`)
+  .transform((list) => [...list].sort((a, b) => a.month.localeCompare(b.month)));
+
+const paymentSettingsSchema = z.object({
+  enabled: z.boolean(),
+  deadlineEnabled: z.boolean(),
+  nearHours: z.number({ error: "Közeli foglalás: adj meg egy számot." }).int("Közeli foglalás: egész óra legyen.")
+    .min(1, "Közeli foglalás: legalább 1 óra.").max(24 * 30, "Közeli foglalás: legfeljebb 30 nap."),
+  payWithinHours: z.number({ error: "Fizetési idő: adj meg egy számot." }).int("Fizetési idő: egész óra legyen.")
+    .min(1, "Fizetési idő: legalább 1 óra.").max(24 * 30, "Fizetési idő: legfeljebb 30 nap."),
+  vat: z.enum(VAT_OPTIONS),
+  billingoBlockId: z.number().int().positive().nullable(),
+  billingoBankAccountId: z.number().int().positive().nullable(),
+  billingoProformaBlockId: z.number().int().positive().nullable(),
+  itemName: bilingual(120, "Számlatétel megnevezése"),
+  invoiceComment: bilingual(1000, "Megjegyzés a számlán"),
+  access: z.object({ astoria: bilingual(4000, "Bejutási infók (Astoria)"), opera: bilingual(4000, "Bejutási infók (Opera)") }),
+  codes: z.object({ astoria: monthlyCodes("Astoria"), opera: monthlyCodes("Opera") }),
+});
+
+export async function savePaymentSettings(input: unknown): Promise<ActionResult> {
+  return run(async (email) => {
+    const data = paymentSettingsSchema.parse(input);
+    if (!data.itemName.hu.trim()) return fail("A számlatétel megnevezése nem lehet üres.");
+    await bookingStore("settings", {
+      method: "POST",
+      prefer: "resolution=merge-duplicates",
+      body: { key: PAYMENT_SETTINGS_KEY, data, updated_at: new Date().toISOString(), updated_by: email },
+    });
+  });
+}
+
+/** A Billingo számlatömbjei és bankszámlái (a választólistákhoz). */
+export async function loadBillingoOptions(): Promise<
+  { ok: true; blocks: BillingoOption[]; bankAccounts: BillingoOption[] } | { ok: false; error: string }
+> {
+  try {
+    await assertAdmin();
+    if (!billingoConfigured()) return { ok: false, error: "A Billingo nincs bekötve (BILLINGO_API_KEY a Vercelben)." };
+    return { ok: true, ...(await listBillingoOptions()) };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "A Billingo adatai nem tölthetők be." };
+  }
+}
+
+/**
+ * Döntés az adminból (ugyanaz, mint a stúdiónak küldött e-mail gombjai): egy időpont
+ * jóváhagyása / elutasítása, vagy az igény összes függő időpontjának jóváhagyása.
+ * Ha az igény minden időpontjáról döntöttek, az ügyfél megkapja az e-mailt (fizetési linkkel).
+ */
+export async function decideBooking(slotIdInput: string, actionInput: string): Promise<ActionResult> {
+  return run(async () => {
+    const slotId = z.string().uuid("Érvénytelen foglalás.").parse(slotIdInput);
+    const action = z.enum(["approve", "reject", "approve-all"]).parse(actionInput);
+    const rows = await bookingStore<Array<{ request_id: string; studio_requests: { token_hash: string } | null }>>(
+      `studio_slots?select=request_id,studio_requests(token_hash)&id=eq.${slotId}`,
+    );
+    const row = rows[0];
+    if (!row?.studio_requests) return fail("A foglalás nem található. Frissítsd a naptárt.");
+    // a döntési függvény a token hash-ével azonosítja az igényt (ugyanaz a zárolás, mint az e-mailes döntésnél)
+    const result = await bookingStore<{ changed: number } | null>("rpc/decide_studio_request", {
+      method: "POST",
+      body: { p_token_hash: row.studio_requests.token_hash, p_action: action, p_slot_id: action === "approve-all" ? null : slotId },
+    });
+    if (!result?.changed) return fail("Erről az időpontról már döntöttek. Frissítsd a naptárt.");
+    if (action !== "reject") scheduleCalendarSync();
+    const requestId = row.request_id;
+    runInBackground("decision email", () => notifyDecisionIfComplete(requestId));
+    return {
+      ok: true,
+      message: action === "reject" ? "Elutasítva." : action === "approve-all" ? `Jóváhagyva (${result.changed} időpont).` : "Jóváhagyva.",
+    };
+  });
+}
+
+/** „Fizetettnek jelölöm” (pl. átutalás / készpénz) — nincs automatikus számla és bejutási e-mail. */
+export async function markRequestPaid(requestIdInput: string): Promise<ActionResult> {
+  return run(async () => {
+    const requestId = z.string().uuid("Érvénytelen foglalás.").parse(requestIdInput);
+    if (!(await markPaidManually(requestId))) return fail("Ez a foglalás már fizetettként van jelölve.");
+    return { ok: true, message: "Fizetettnek jelölve." };
   });
 }
 
@@ -255,5 +353,154 @@ export async function syncCalendarNow(): Promise<ActionResult> {
         ? `Kész: ${result.written} bejegyzés frissítve, ${result.removed} törölve a naptárakból.`
         : undefined,
     };
+  });
+}
+
+// ---------------------------------------------------------------------
+//  Saját órák (ismétlődő saját foglalások)
+// ---------------------------------------------------------------------
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Érvénytelen dátum.");
+const ownSeriesSchema = z.object({
+  name: required(OWN_NAME_MAX, "Név"),
+  room: z.enum(ROOM_IDS, { error: "Válassz termet." }),
+  weekdays: z.array(z.number().int().min(0).max(6)).min(1, "Válaszd ki, a hét melyik napjain van az óra.").max(7),
+  hour: z.number(),
+  durationMinutes: z.number().int(),
+  startDate: day,
+  endDate: day,
+  excluded: z.array(z.object({ from: day, to: day })).max(30),
+});
+
+export type OwnSeriesResult = { ok: true; created: number; skipped: string[] } | { ok: false; error: string };
+
+export async function createOwnSeries(input: unknown): Promise<OwnSeriesResult> {
+  let outcome: OwnSeriesResult = { ok: false, error: "Ismeretlen hiba történt." };
+  const result = await run(async (email) => {
+    const data = ownSeriesSchema.parse(input);
+    const series = { ...data, name: data.name.trim(), weekdays: [...new Set(data.weekdays)].sort() };
+    const problem = ownSeriesError(series);
+    if (problem) return fail(problem);
+    const created = await bookingStore<{ created: number; skipped: string[] }>("rpc/create_own_series", {
+      method: "POST",
+      body: {
+        p_name: series.name, p_room: series.room, p_weekdays: series.weekdays, p_hour: series.hour,
+        p_duration: series.durationMinutes, p_start: series.startDate, p_end: series.endDate,
+        p_excluded: series.excluded, p_created_by: email,
+      },
+    });
+    scheduleCalendarSync();
+    outcome = { ok: true, created: created?.created ?? 0, skipped: created?.skipped ?? [] };
+  });
+  return result.ok ? outcome : result;
+}
+
+const uuid = z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i, "Érvénytelen azonosító.");
+
+/** A sorozat alkalmainak törlése a megadott naptól (a korábbiak megmaradnak). */
+export async function deleteOwnSeriesFrom(seriesIdInput: string, fromInput: string): Promise<ActionResult> {
+  return run(async () => {
+    const seriesId = uuid.parse(seriesIdInput);
+    const from = day.parse(fromInput);
+    const rows = await bookingStore<Array<{ request_id: string }>>(`own_series?id=eq.${seriesId}&select=request_id`);
+    if (!rows.length) return fail("A sorozat nem található. Frissítsd az oldalt.");
+    const deleted = await bookingStore<Array<{ id: string }>>(
+      `studio_slots?request_id=eq.${rows[0].request_id}&date=gte.${from}&status=in.(pending,approved)&select=id`,
+      { method: "DELETE", returnRepresentation: true },
+    );
+    scheduleCalendarSync();
+    return { ok: true, message: deleted.length ? `${deleted.length} alkalom törölve.` : "Ettől a naptól nem volt alkalom." };
+  });
+}
+
+/** Egy saját óra alkalmának áthelyezése / rövidítése (a nyitvatartás nem számít, ütközést nem enged). */
+export async function updateOwnOccurrence(slotIdInput: string, input: unknown): Promise<ActionResult> {
+  return run(async () => {
+    const slotId = uuid.parse(slotIdInput);
+    const change = z.object({ date: day, hour: z.number(), durationMinutes: z.number().int() }).parse(input);
+    const problem = ownTimeError(change.hour, change.durationMinutes);
+    if (problem) return fail(problem);
+    const rows = await bookingStore<Array<{ date: string; hour: number; duration_minutes: number; studio_requests: { customer: { own?: boolean } } | null }>>(
+      `studio_slots?id=eq.${slotId}&status=eq.approved&select=date,hour,duration_minutes,studio_requests(customer)`,
+    );
+    const original = rows[0];
+    if (!original) return fail("Az alkalom már nem található. Frissítsd a naptárt.");
+    if (!original.studio_requests?.customer?.own) return fail("Ez nem saját óra — ügyfél-foglalást az „Időpont módosítása” gombbal lehet áthelyezni.");
+    const params = new URLSearchParams({
+      id: `eq.${slotId}`, status: "eq.approved", date: `eq.${original.date}`, hour: `eq.${original.hour}`,
+      duration_minutes: `eq.${original.duration_minutes}`, select: "id",
+    });
+    try {
+      const updated = await bookingStore<Array<{ id: string }>>(`studio_slots?${params}`, {
+        method: "PATCH", body: { date: change.date, hour: change.hour, duration_minutes: change.durationMinutes }, returnRepresentation: true,
+      });
+      if (!updated.length) return fail("Az alkalom közben megváltozott. Frissítsd a naptárt, és próbáld újra.");
+    } catch (err) {
+      if ((err as { code?: string }).code === "23505") return fail("Az új idősáv (egy része) foglalt. Válassz másikat; az alkalom nem változott.");
+      throw err;
+    }
+    scheduleCalendarSync();
+    return { ok: true, message: "Az alkalom módosítva." };
+  });
+}
+
+// ---------------------------------------------------------------------
+//  Kuponok (admin → Kuponok)
+// ---------------------------------------------------------------------
+const couponSchema = z.object({
+  code: z.string().transform((v) => normalizeCouponCode(v))
+    .pipe(z.string().regex(COUPON_CODE_PATTERN, "Kód: 3–32 karakter, csak betű (ékezet nélkül), szám, kötőjel és aláhúzás.")),
+  percent: z.number({ error: "Kedvezmény: adj meg egy számot." }).int("Kedvezmény: egész szám legyen.")
+    .min(1, "Kedvezmény: legalább 1%.").max(100, "Kedvezmény: legfeljebb 100%."),
+  note: text(200, "Megjegyzés"),
+  active: z.boolean(),
+});
+const couponId = z.string().uuid("Érvénytelen kupon.");
+
+function couponError(err: unknown): ActionResult | null {
+  const code = (err as { code?: string }).code;
+  if (code === "23505") return fail("Ilyen kódú kupon már van.");
+  if (code === "23503") return fail("Ezt a kupont már felhasználták, ezért nem törölhető — kapcsold ki helyette.");
+  return null;
+}
+
+export async function createCoupon(input: unknown): Promise<ActionResult> {
+  return run(async (email) => {
+    const data = couponSchema.parse(input);
+    try {
+      await bookingStore("coupons", { method: "POST", body: { ...data, updated_at: new Date().toISOString(), updated_by: email } });
+    } catch (err) {
+      const handled = couponError(err);
+      if (handled) return handled;
+      throw err;
+    }
+    return { ok: true, message: `Kupon létrehozva: ${data.code}.` };
+  });
+}
+
+export async function updateCoupon(idInput: string, input: unknown): Promise<ActionResult> {
+  return run(async (email) => {
+    const id = couponId.parse(idInput);
+    const data = couponSchema.parse(input);
+    try {
+      await bookingStore(`coupons?id=eq.${id}`, { method: "PATCH", body: { ...data, updated_at: new Date().toISOString(), updated_by: email } });
+    } catch (err) {
+      const handled = couponError(err);
+      if (handled) return handled;
+      throw err;
+    }
+  });
+}
+
+export async function deleteCoupon(idInput: string): Promise<ActionResult> {
+  return run(async () => {
+    const id = couponId.parse(idInput);
+    try {
+      await bookingStore(`coupons?id=eq.${id}`, { method: "DELETE" });
+    } catch (err) {
+      const handled = couponError(err);
+      if (handled) return handled;
+      throw err;
+    }
+    return { ok: true, message: "Kupon törölve." };
   });
 }

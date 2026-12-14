@@ -1,7 +1,7 @@
 import { createSign } from "node:crypto";
 import { bookingStore } from "./booking-store.ts";
 import { withBase } from "./base-path.ts";
-import { ROOM_IDS, type LessonType, type Room } from "./room-config.ts";
+import { LESSON_NAMES, ROOM_IDS, type LessonType, type Room } from "./room-config.ts";
 import { endHour, formatBookingHour, type Customer } from "./studio-booking.ts";
 
 /*
@@ -28,22 +28,20 @@ import { endHour, formatBookingHour, type Customer } from "./studio-booking.ts";
  * Termenként: rövid név az esemény címéhez és a Google Naptár eseményszíne
  * (colorId: 11 = Paradicsom/piros, 5 = Banán/sárga, 3 = Szőlő/lila, 10 = Bazsalikom/zöld).
  */
-export const ROOM_CALENDAR: Record<Room, { short: string; colorId: string }> = {
-  "Astoria - Nagy Terem": { short: "Astoria Nagy", colorId: "11" },
-  "Astoria - Kis Terem": { short: "Astoria Kis", colorId: "5" },
-  "Opera - Nagy Terem": { short: "Opera Nagy", colorId: "3" },
-  "Opera - Közepes Terem": { short: "Opera Közepes", colorId: "10" },
+export const ROOM_CALENDAR: Record<Room, { short: string; colorId: string; envKey: string }> = {
+  "Astoria - Nagy Terem": { short: "Astoria Nagy", colorId: "11", envKey: "GOOGLE_CALENDAR_ID_ASTORIA_NAGY" },
+  "Astoria - Kis Terem": { short: "Astoria Kis", colorId: "5", envKey: "GOOGLE_CALENDAR_ID_ASTORIA_KIS" },
+  "Opera - Nagy Terem": { short: "Opera Nagy", colorId: "3", envKey: "GOOGLE_CALENDAR_ID_OPERA_NAGY" },
+  "Opera - Közepes Terem": { short: "Opera Közepes", colorId: "10", envKey: "GOOGLE_CALENDAR_ID_OPERA_KOZEPES" },
 };
 
+/** A saját órák eseményszíne (8 = Grafit/szürke). */
+const OWN_COLOR_ID = "8";
 const TIME_ZONE = "Europe/Budapest";
 const API = "https://www.googleapis.com/calendar/v3";
 const BATCH = 100;
 
-const lessonNames: Record<LessonType, string> = {
-  privat: "Privát óra",
-  kiscsoportos: "Kiscsoportos óra",
-  csoportos: "Csoportos óra",
-};
+const lessonNames: Record<LessonType, string> = LESSON_NAMES;
 
 interface ServiceAccount {
   client_email: string;
@@ -62,14 +60,27 @@ function serviceAccount(): ServiceAccount | null {
   }
 }
 
-/** Be van-e állítva a szinkron (szolgáltatásfiók + legalább egy terem naptára). */
+/** Be van-e állítva a szinkron (szolgáltatásfiók + legalább egy naptár). */
 export function calendarConfigured(): boolean {
-  return !!serviceAccount() && !!calendarId();
+  return !!serviceAccount() && (!!calendarId() || ROOM_IDS.some((room) => !!roomCalendarEnv(room)));
 }
 
-/** A közös naptár azonosítója (minden terem ebbe kerül). */
+/** A közös naptár azonosítója (ebbe kerül az a terem, amelyiknek nincs saját naptára). */
 export function calendarId(): string | null {
   return process.env.GOOGLE_CALENDAR_ID?.trim() || null;
+}
+
+function roomCalendarEnv(room: string): string | null {
+  const key = (ROOM_CALENDAR as Record<string, { envKey: string }>)[room]?.envKey;
+  return (key && process.env[key]?.trim()) || null;
+}
+
+/**
+ * A terem naptára: GOOGLE_CALENDAR_ID_<TEREM> (pl. GOOGLE_CALENDAR_ID_OPERA_NAGY), ha nincs megadva,
+ * a közös naptár. Így a termek naptárai külön ki- és bekapcsolhatók a Google Naptárban.
+ */
+export function calendarIdFor(room: string): string | null {
+  return roomCalendarEnv(room) ?? calendarId();
 }
 
 /** Az idősáv naptáreseményének azonosítója (a Google csak a-v és 0-9 karaktert enged; a hexa ilyen). */
@@ -154,6 +165,10 @@ export interface CalendarSlot {
   price: number;
   lessonType: LessonType;
   customer: Customer;
+  /** Az igény fizetési állapota: awaiting → a címben „(fizetésre vár)”. */
+  paymentStatus?: string | null;
+  /** A foglaláskor beváltott kupon (az ár már a kedvezményes ár). */
+  coupon?: { code: string; percent: number } | null;
 }
 
 const currency = new Intl.NumberFormat("hu-HU", { style: "currency", currency: "HUF", maximumFractionDigits: 0 });
@@ -167,6 +182,25 @@ export function buildEvent(slot: CalendarSlot, adminUrl?: string) {
   const endTime = formatBookingHour(end >= 24 ? end - 24 : end);
   const lesson = lessonNames[slot.lessonType] ?? slot.lessonType;
   const room = (ROOM_CALENDAR as Record<string, { short: string; colorId: string }>)[slot.room];
+  if ((slot.customer as Customer & { own?: boolean }).own) {
+    // saját óra: a cím a sorozat neve, szürke (Grafit), ügyféladatok nélkül
+    return {
+      id: eventIdFor(slot.id),
+      status: "confirmed",
+      summary: slot.customer.name,
+      colorId: OWN_COLOR_ID,
+      description: [
+        "Saját óra (a stúdió foglalása)",
+        `Időpont: ${start}–${formatBookingHour(end)} (${slot.durationMinutes} perc)`,
+        ...(adminUrl ? ["", `Megnyitás az adminban: ${adminUrl}`] : []),
+        "",
+        "Ezt az eseményt a foglalási rendszer kezeli — itt ne módosítsd, mert felülíródhat.",
+      ].join("\n"),
+      start: { dateTime: `${slot.date}T${start}:00`, timeZone: TIME_ZONE },
+      end: { dateTime: `${endDate}T${endTime}:00`, timeZone: TIME_ZONE },
+      extendedProperties: { private: { mdStudioSlotId: slot.id } },
+    };
+  }
   const description = [
     `Név: ${slot.customer.name}`,
     `Telefon: ${slot.customer.phone}`,
@@ -175,6 +209,8 @@ export function buildEvent(slot: CalendarSlot, adminUrl?: string) {
     `Óratípus: ${lesson}`,
     `Időpont: ${start}–${formatBookingHour(end)} (${slot.durationMinutes} perc)`,
     `Ár: ${currency.format(slot.price)}`,
+    ...(slot.coupon ? [`Kupon: ${slot.coupon.code} (−${slot.coupon.percent}%)`] : []),
+    ...(slot.paymentStatus === "awaiting" ? ["Fizetés: még nincs kifizetve"] : slot.paymentStatus === "paid" ? [slot.price === 0 && slot.coupon ? "Fizetés: ingyenes (kupon)" : "Fizetés: fizetve"] : []),
     ...(adminUrl ? ["", `Megnyitás az adminban: ${adminUrl}`] : []),
     "",
     "Ezt az eseményt a foglalási rendszer kezeli — itt ne módosítsd, mert felülíródhat.",
@@ -182,7 +218,7 @@ export function buildEvent(slot: CalendarSlot, adminUrl?: string) {
   return {
     id: eventIdFor(slot.id),
     status: "confirmed",
-    summary: `${room?.short ?? slot.room} · ${lesson} – ${slot.customer.name}${slot.customer.language === "en" ? " (EN)" : ""}`,
+    summary: `${room?.short ?? slot.room} · ${lesson} – ${slot.customer.name}${slot.customer.language === "en" ? " (EN)" : ""}${slot.paymentStatus === "awaiting" ? " (nincs fizetve)" : ""}`,
     ...(room ? { colorId: room.colorId } : {}),
     description,
     start: { dateTime: `${slot.date}T${start}:00`, timeZone: TIME_ZONE },
@@ -205,6 +241,20 @@ async function upsertEvent(token: string, calendarId: string, event: ReturnType<
   let response = await googleRequest(token, "PUT", `/calendars/${cal}/events/${event.id}`, event);
   if (response.status === 404) response = await googleRequest(token, "POST", `/calendars/${cal}/events`, event);
   if (!response.ok) throw await googleError(response, calendarId);
+}
+
+/** Esemény áthelyezése másik naptárba (pl. a közös naptárból a terem saját naptárába). false: nincs ott. */
+async function moveEvent(token: string, from: string, to: string, slotId: string): Promise<boolean> {
+  const response = await googleRequest(token, "POST",
+    `/calendars/${encodeURIComponent(from)}/events/${eventIdFor(slotId)}/move?destination=${encodeURIComponent(to)}`);
+  if (response.status === 404 || response.status === 410) return false;
+  if (!response.ok) throw await googleError(response, from);
+  return true;
+}
+
+/** Törlés minden naptárból, ahol az esemény lehet (a régi és a mostani helyén is). */
+async function deleteEverywhere(token: string, slotId: string, candidates: Array<string | null | undefined>) {
+  for (const cal of [...new Set(candidates.filter((c): c is string => !!c))]) await deleteEvent(token, cal, slotId);
 }
 
 async function deleteEvent(token: string, calendarId: string, slotId: string) {
@@ -232,7 +282,10 @@ interface DirtyRow {
   duration_minutes: number;
   price: number;
   status: string;
-  studio_requests: { customer: Customer; lesson_type: LessonType } | null;
+  /** Melyik naptárba írtuk utoljára (null: még sehova, vagy a termenkénti naptárak előtt — a közösbe). */
+  gcal_calendar_id?: string | null;
+  gcal_synced_at?: string | null;
+  studio_requests: { customer: Customer; lesson_type: LessonType; payment_status?: string | null; coupon_code?: string | null; coupon_percent?: number | null } | null;
 }
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 500);
@@ -246,15 +299,35 @@ async function runSync(): Promise<SyncResult> {
     result.error ??= errorText(err);
   };
   const token = await accessToken(account);
-  const calId = calendarId()!;
+  const common = calendarId();
+
+  // 0) termenkénti naptár beállítása / váltása után: a jövőbeli események áthelyezése a terem naptárába
+  if (ROOM_IDS.some((room) => !!roomCalendarEnv(room))) {
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE }).format(new Date());
+    for (const room of ROOM_IDS) {
+      const target = calendarIdFor(room);
+      if (!target) continue;
+      const params = new URLSearchParams({
+        room: `eq.${room}`, status: "eq.approved", gcal_dirty: "is.false", gcal_synced_at: "not.is.null", date: `gte.${today}`,
+        or: `(gcal_calendar_id.is.null,gcal_calendar_id.neq."${target.replace(/"/g, "")}")`,
+      });
+      // régi (közös naptárba írt) eseménynél a gcal_calendar_id üres; ha a cél is a közös naptár, nincs teendő
+      if (target === common) params.set("gcal_calendar_id", "not.is.null");
+      try {
+        await bookingStore(`studio_slots?${params}`, { method: "PATCH", body: { gcal_dirty: true } });
+      } catch (err) {
+        fail(err);
+      }
+    }
+  }
 
   // 1) törölt idősávok eseményei
-  const deletions = await bookingStore<Array<{ slot_id: string; room: string }>>(
-    `gcal_deletions?select=slot_id,room&order=created_at&limit=${BATCH}`,
+  const deletions = await bookingStore<Array<{ slot_id: string; room: string; calendar_id?: string | null }>>(
+    `gcal_deletions?select=slot_id,room,calendar_id&order=created_at&limit=${BATCH}`,
   );
   for (const row of deletions) {
     try {
-      await deleteEvent(token, calId, row.slot_id);
+      await deleteEverywhere(token, row.slot_id, [row.calendar_id, calendarIdFor(row.room), common]);
       await bookingStore(`gcal_deletions?slot_id=eq.${row.slot_id}`, { method: "DELETE" });
       result.removed++;
     } catch (err) {
@@ -264,7 +337,7 @@ async function runSync(): Promise<SyncResult> {
 
   // 2) új / módosult idősávok
   const dirty = await bookingStore<DirtyRow[]>(
-    `studio_slots?select=id,room,date,hour,duration_minutes,price,status,studio_requests(customer,lesson_type)&gcal_dirty=is.true&order=date,hour&limit=${BATCH}`,
+    `studio_slots?select=id,room,date,hour,duration_minutes,price,status,gcal_calendar_id,gcal_synced_at,studio_requests(customer,lesson_type,payment_status,coupon_code,coupon_percent)&gcal_dirty=is.true&order=date,hour&limit=${BATCH}`,
   );
   for (const row of dirty) {
     // csak akkor jelöljük késznek, ha közben nem változott (különben a következő szinkron újra elvégzi)
@@ -274,20 +347,37 @@ async function runSync(): Promise<SyncResult> {
     });
     try {
       const approved = row.status === "approved" && !!row.studio_requests;
-      if (approved) {
+      const target = calendarIdFor(row.room);
+      // ahol most van az esemény: a tárolt naptár, vagy (a termenkénti naptárak előtti eseménynél) a közös
+      const current = row.gcal_calendar_id ?? (row.gcal_synced_at ? common : null);
+      if (approved && target) {
         const slot: CalendarSlot = {
           id: row.id, room: row.room, date: row.date, hour: Number(row.hour), durationMinutes: row.duration_minutes,
           price: row.price, lessonType: row.studio_requests!.lesson_type, customer: row.studio_requests!.customer,
+          paymentStatus: row.studio_requests!.payment_status ?? null,
+          coupon: row.studio_requests!.coupon_code ? { code: row.studio_requests!.coupon_code, percent: row.studio_requests!.coupon_percent ?? 0 } : null,
         };
-        await upsertEvent(token, calId, buildEvent(slot, adminUrlFor(slot)));
+        // másik naptárban van (pl. a közösben) → áthelyezés, hogy ne legyen duplikált esemény
+        if (current && current !== target) {
+          try {
+            await moveEvent(token, current, target, row.id);
+          } catch {
+            await deleteEvent(token, current, row.id).catch(() => {});
+          }
+        }
+        await upsertEvent(token, target, buildEvent(slot, adminUrlFor(slot)));
         result.written++;
       } else {
-        await deleteEvent(token, calId, row.id);
+        await deleteEverywhere(token, row.id, [current, target, common]);
         result.removed++;
       }
       await bookingStore(`studio_slots?${unchanged}`, {
         method: "PATCH",
-        body: { gcal_dirty: false, gcal_error: null, gcal_synced_at: approved ? new Date().toISOString() : null },
+        body: {
+          gcal_dirty: false, gcal_error: null,
+          gcal_synced_at: approved && target ? new Date().toISOString() : null,
+          gcal_calendar_id: approved && target ? target : null,
+        },
       });
     } catch (err) {
       fail(err);

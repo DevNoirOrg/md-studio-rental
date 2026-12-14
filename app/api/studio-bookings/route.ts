@@ -4,7 +4,9 @@ import { buildBookingEmail } from "@/lib/booking-email";
 import { randomBytes } from "node:crypto";
 import { bookingStore, tokenHash } from "@/lib/booking-store";
 import { loadRoomsConfig } from "@/lib/rooms-store";
+import { couponFromInput } from "@/lib/coupons-store";
 import { isLocale, serverMessages } from "@/lib/i18n";
+import { runInBackground, schedulePaymentJobs, sendReceivedEmail } from "@/lib/payment-flow";
 
 export const runtime = "nodejs";
 
@@ -33,6 +35,8 @@ export async function GET(request: Request) {
       })));
       if (page.length < 500) break;
     }
+    // a fizetési határidők / emlékeztetők kezelése (percenként legfeljebb egyszer, a válasz után)
+    schedulePaymentJobs();
     return NextResponse.json({ slots }, { headers: { "Cache-Control": "no-store" } });
   } catch (caught) {
     const error = caught as { code?: string; status?: number; name?: string; message?: string };
@@ -52,13 +56,17 @@ export async function POST(request: Request) {
   const language = (input as { language?: unknown } | null)?.language;
   const m = serverMessages(isLocale(language) ? language : "hu");
   let config;
+  let coupon;
   try {
     config = await loadRoomsConfig();
+    const resolved = await couponFromInput(input);
+    if (resolved.invalid) return NextResponse.json({ error: m.invalidCoupon }, { status: 400 });
+    coupon = resolved.coupon;
   } catch (caught) {
-    console.error("Room settings could not be loaded.", { name: (caught as Error).name });
+    console.error("Room settings or coupon could not be loaded.", { name: (caught as Error).name });
     return NextResponse.json({ error: m.unavailable }, { status: 503 });
   }
-  const { booking, error } = validateBooking(input, new Date(), config);
+  const { booking, error } = validateBooking(input, new Date(), config, coupon);
   if (!booking) return NextResponse.json({ error }, { status: 400 });
 
   const apiKey = process.env.RESEND_API_KEY;
@@ -88,7 +96,7 @@ export async function POST(request: Request) {
     saved = await bookingStore<typeof saved>("rpc/create_studio_request", {
       method: "POST",
       body: { p_customer: booking.customer, p_lesson_type: booking.lessonType,
-        p_token_hash: tokenHash(token), p_slots: booking.slots },
+        p_token_hash: tokenHash(token), p_slots: booking.slots, p_coupon: booking.coupon },
     });
   } catch (caught) {
     const error = caught as { code?: string; status?: number; name?: string; message?: string };
@@ -120,6 +128,8 @@ export async function POST(request: Request) {
       }, { status: 502 });
     }
     if (!result.id) throw new Error("Resend acceptance could not be verified.");
+    // visszaigazolás az ügyfélnek („megkaptuk a foglalási igényedet”) — a válasz után, a háttérben
+    runInBackground("received email", () => sendReceivedEmail({ customer: booking.customer, slots: saved.slots }));
     return NextResponse.json({ success: true });
   } catch (caught) {
     const error = caught as { code?: string; status?: number; name?: string; message?: string };

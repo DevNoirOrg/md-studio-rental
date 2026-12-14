@@ -17,7 +17,7 @@ function customConfig() {
   const config = structuredClone(defaultRoomsConfig);
   const room = config["Opera - Közepes Terem"];
   room.lessonTypes = ["privat", "csoportos"];
-  room.prices = { privat: 5000, kiscsoportos: 7000, csoportos: 9000 };
+  room.prices = { privat: 5000, kiscsoportos: 7000, csoportos: 9000, forgatas: 20000 };
   room.hours = room.hours.map((day, i) => (i === 6 ? { ...day, closed: true } : { closed: false, open: 10, close: 18.5 }));
   return config;
 }
@@ -34,7 +34,7 @@ test("empty or partial stored data falls back to the defaults", () => {
   assert.deepEqual(config["Astoria - Nagy Terem"], defaultRoomsConfig["Astoria - Nagy Terem"]);
   assert.equal(config["Astoria - Kis Terem"].name, "Kicsi");
   assert.equal(config["Astoria - Kis Terem"].location, "Astoria stúdió");
-  assert.deepEqual(config["Astoria - Kis Terem"].prices, { privat: 2500, kiscsoportos: 2000, csoportos: 2000 });
+  assert.deepEqual(config["Astoria - Kis Terem"].prices, { privat: 2500, kiscsoportos: 2000, csoportos: 2000, forgatas: 20000 });
   assert.deepEqual(config["Astoria - Kis Terem"].hours, defaultRoomsConfig["Astoria - Kis Terem"].hours);
   // érvénytelen nap → alapérték; zárt napnál megmaradnak a beírt idők
   const hours = defaultRoomsConfig["Opera - Nagy Terem"].hours.map(() => ({ closed: true, open: 9, close: 12 }));

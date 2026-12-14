@@ -1,4 +1,5 @@
 import { withBase } from "./base-path.ts";
+import { LESSON_NAMES } from "./room-config.ts";
 import { endHour, formatBookingHour, type LessonType, type PricedSlot, type Customer } from "./studio-booking.ts";
 
 // A stúdiónak küldött foglalási értesítő e-mail (HTML + szöveges), jóváhagyó/elutasító linkekkel.
@@ -11,6 +12,10 @@ export interface EmailBooking {
   slots: Array<PricedSlot & { id?: string }>;
   total: number;
   lessonType: LessonType;
+  /** A beváltott kupon (az árak már kedvezményesek). */
+  coupon?: { code: string; percent: number } | null;
+  /** A kedvezmény nélküli teljes ár. */
+  fullTotal?: number;
 }
 
 const currency = new Intl.NumberFormat("hu-HU", {
@@ -33,7 +38,7 @@ function button(label: string, color: string, url: string): string {
 }
 
 export function buildBookingEmail(
-  { customer, slots, total, lessonType }: EmailBooking,
+  { customer, slots, total, lessonType, coupon, fullTotal }: EmailBooking,
   { token, baseUrl }: { token: string; baseUrl: string },
 ) {
   const actionUrl = (action: string, slot?: string) => {
@@ -43,11 +48,7 @@ export function buildBookingEmail(
     if (slot) url.searchParams.set("slot", slot);
     return url.href;
   };
-  const lessonLabel = ({
-    privat: "Privát óra",
-    kiscsoportos: "Kiscsoportos óra",
-    csoportos: "Csoportos óra",
-  } as Record<LessonType, string>)[lessonType];
+  const lessonLabel = LESSON_NAMES[lessonType] ?? lessonType;
   const lines = slots.map((slot) => {
     const date = dateFormat.format(new Date(`${slot.date}T12:00:00Z`));
     const time = `${formatBookingHour(slot.hour)}–${formatBookingHour(endHour(slot))}`;
@@ -56,12 +57,17 @@ export function buildBookingEmail(
   // Az angol oldalról érkezett foglalásnál jelezzük, hogy angolul kell válaszolni.
   const english = customer.language === "en";
   const languageNote = "Nyelv: angol – a foglaló az angol oldalról foglalt, angolul válaszolj neki.";
+  // Kuponos foglalás: a kód és a kedvezmény; az árak már a kedvezményes árak.
+  const couponNote = coupon
+    ? `Kupon: ${coupon.code} (−${coupon.percent}%)${fullTotal !== undefined ? ` – teljes ár ${currency.format(fullTotal)} helyett ${currency.format(total)}` : ""}${total === 0 ? " – ingyenes, nincs fizetés" : ""}`
+    : "";
   return {
     subject: `${english ? "[EN] " : ""}Új stúdiófoglalási igény – ${slots.length} időpont`,
     text: [
       "Új stúdiófoglalási igény – jóváhagyásra vár",
       ...(english ? [languageNote] : []),
       `Óratípus: ${lessonLabel}`,
+      ...(couponNote ? [couponNote] : []),
       `Név: ${customer.name}`, `E-mail: ${customer.email}`, `Telefon: ${customer.phone}`,
       ...lines.map((slot, index) => `\n${index + 1}. ${slot.room}\nDátum: ${slot.date}\nIdősáv: ${slot.time}\nÁr: ${slot.price}\nJóváhagyás: ${actionUrl("approve", slot.id)}\nElutasítás: ${actionUrl("reject", slot.id)}`),
       `\nTeljes összeg: ${currency.format(total)}`,
@@ -76,6 +82,7 @@ export function buildBookingEmail(
         ${english ? `<p style="padding:12px 16px;border-radius:12px;background:#fef3c7;color:#78350f;font-weight:bold">${escapeHtml(languageNote)}</p>` : ""}
         <h2>Ügyfél adatai</h2>
         <p><strong>Óratípus:</strong> ${escapeHtml(lessonLabel)}</p>
+        ${couponNote ? `<p style="padding:12px 16px;border-radius:12px;background:#e0f7f8;color:#065f63;font-weight:bold">${escapeHtml(couponNote)}</p>` : ""}
         <p><strong>Név:</strong> ${escapeHtml(customer.name)}<br>
         <strong>E-mail:</strong> ${escapeHtml(customer.email)}<br>
         <strong>Telefonszám:</strong> ${escapeHtml(customer.phone)}</p>
