@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { runPaymentJobs } from "@/lib/payment-flow";
+import { paymentJobsAllowed, runPaymentJobs } from "@/lib/payment-flow";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,6 +16,8 @@ export async function GET(request: Request) {
   if (secret && request.headers.get("authorization") !== `Bearer ${secret}`) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
+  // preview deployon nem fut (ugyanaz az adatbázis, de a preview címével és teszt kulccsal menne ki minden e-mail)
+  if (!paymentJobsAllowed()) return NextResponse.json({ skipped: "not production" });
   try {
     return NextResponse.json(await runPaymentJobs());
   } catch (err) {

@@ -100,7 +100,8 @@ export async function createCheckoutSession(input: {
     client_reference_id: input.requestId,
     customer_email: input.email,
     locale: input.locale,
-    submit_type: "book",
+    // „pay”: a gomb felirata magyarul „Fizetés” (a „book” magyarul „Könyv” lett)
+    submit_type: "pay",
     billing_address_collection: "required",
     tax_id_collection: { enabled: true },
     success_url: input.successUrl,

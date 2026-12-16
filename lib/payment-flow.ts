@@ -779,9 +779,20 @@ export async function runPaymentJobs(): Promise<{ expired: number; reminded: num
 
 let lastJobRun = 0;
 
+/**
+ * Az időzített teendők (emlékeztetők, lejáratok, „még nincs rendezve” e-mailek) csak az éles
+ * deployon futnak. A Vercel preview deployok ugyanazt az adatbázist látják, de a saját
+ * APP_BASE_URL-jükkel és teszt Stripe-kulcsukkal — ha ott is futnának, az ügyfelek a preview
+ * címére mutató (teszt) fizetési linket kapnának. Kivétel: PAYMENT_JOBS_ON_PREVIEW=true.
+ */
+export function paymentJobsAllowed(): boolean {
+  const env = process.env.VERCEL_ENV;
+  return !env || env === "production" || process.env.PAYMENT_JOBS_ON_PREVIEW === "true";
+}
+
 /** Az időzített teendők elindítása a válasz után — legfeljebb percenként egyszer (példányonként). */
 export function schedulePaymentJobs(): void {
-  if (!mailConfigured() || Date.now() - lastJobRun < 60_000) return;
+  if (!paymentJobsAllowed() || !mailConfigured() || Date.now() - lastJobRun < 60_000) return;
   lastJobRun = Date.now();
   runInBackground("payment jobs", runPaymentJobs);
 }

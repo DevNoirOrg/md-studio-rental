@@ -156,3 +156,23 @@ test("admin ingyenes foglalás e-mail nélkül: fizetve (kuponnal), az ügyfél 
     assert.equal(mails.length, 0);
   });
 });
+
+test("időzített teendők: preview deployon nem futnak (ugyanaz az adatbázis, de preview link és teszt kulcs)", async () => {
+  const { paymentJobsAllowed } = await import("../lib/payment-flow.ts");
+  const original = { env: process.env.VERCEL_ENV, flag: process.env.PAYMENT_JOBS_ON_PREVIEW };
+  try {
+    delete process.env.PAYMENT_JOBS_ON_PREVIEW;
+    process.env.VERCEL_ENV = "production";
+    assert.equal(paymentJobsAllowed(), true);
+    process.env.VERCEL_ENV = "preview";
+    assert.equal(paymentJobsAllowed(), false);
+    process.env.PAYMENT_JOBS_ON_PREVIEW = "true";
+    assert.equal(paymentJobsAllowed(), true);
+    delete process.env.VERCEL_ENV;
+    delete process.env.PAYMENT_JOBS_ON_PREVIEW;
+    assert.equal(paymentJobsAllowed(), true); // helyben (nem Vercelen) fut
+  } finally {
+    if (original.env === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = original.env;
+    if (original.flag === undefined) delete process.env.PAYMENT_JOBS_ON_PREVIEW; else process.env.PAYMENT_JOBS_ON_PREVIEW = original.flag;
+  }
+});
