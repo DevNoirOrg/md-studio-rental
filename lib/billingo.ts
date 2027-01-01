@@ -25,10 +25,18 @@ async function billingoRequest<T>(method: "GET" | "POST", path: string, body?: u
   } catch {
     throw new Error("A Billingo nem érhető el (hálózati hiba vagy időtúllépés).");
   }
-  const result = (await response.json().catch(() => ({}))) as T & { error?: { message?: string }; message?: string; errors?: unknown };
+  const text = await response.text().catch(() => "");
+  let result = {} as T & { error?: { message?: string }; message?: string; errors?: unknown };
+  try {
+    result = text ? JSON.parse(text) : result;
+  } catch {
+    // nem JSON a válasz (pl. HTML hibaoldal) — lent a nyers szöveg kerül a hibaüzenetbe
+  }
   if (!response.ok) {
-    const detail = result.error?.message ?? result.message ?? (result.errors ? JSON.stringify(result.errors) : "ismeretlen hiba");
-    throw new Error(`Billingo hiba (${response.status}): ${String(detail).slice(0, 300)}`);
+    // A hívás (pl. „POST /documents”) és a Billingo válasza is a hibaüzenetbe kerül, hogy kiderüljön, mi akadt el.
+    const detail =
+      result.error?.message ?? result.message ?? (result.errors ? JSON.stringify(result.errors) : text.trim() || "üres válasz");
+    throw new Error(`Billingo hiba (${response.status}, ${method} ${path.split("?")[0]}): ${String(detail).slice(0, 300)}`);
   }
   return result;
 }

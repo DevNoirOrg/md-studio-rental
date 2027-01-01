@@ -111,7 +111,7 @@ naponta fut (`vercel.json`, ez maradhat tartaléknak), ezért az óránkénti h�
 1. <https://cron-job.org> → **Sign up** (ingyenes), e-mail megerősítés, belépés.
 2. **Dashboard → Create cronjob**.
 3. **Title:** `MD stúdió – fizetések`
-4. **URL:** `https://www.hiphoptanciskola.com/studio-berles/api/cron/payments`
+4. **URL:** `https://www.mddancestudio.com/studio-berles/api/cron/payments`
 5. **Execution schedule:** *Every hour* (pl. minden óra 5. percében: „Every hour at minute 5”).
 6. Fent az **Advanced** fül → **Headers** → **Add header**:
    - Key: `Authorization`
